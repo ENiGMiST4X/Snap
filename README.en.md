@@ -6,17 +6,23 @@
 >
 > **Status (`0.0.17a`)**: installable; 3D free roam, story missions, and driving work; **Targeted KBM Hotfix on top of `0.0.17`** (carries ONLY this single fix — native graphics runtime, shaders, PSO manifests, and relinked `doomsday.exe` are 100% unchanged from `0.0.17`), fixing the Chapter 1 Finale rapid-tap `[LMB]` struggle QTE (`321` behind-grapple white ring) unresponsive bug via native `ActionNode::DispatchInputEvent (0x041c6040)` event dispatch and a lossless `DigitalEdgeState` rapid-tap edge queue (verified at 10 Hz / 5 Hz on RX 9070; also restores melee combo input buffering; Xbox controller 100% untouched). Users on `0.0.17` skip ALL Steps 1–8 (zero recook, zero PSO re-prewarm) and only sync `doomsday_platform.dll`. Retains all `0.0.17` performance-closure gains (BUG #11 particle avalanche fix `19 → 62.2–66.8 fps`, 1% low command-recording optimizations, and PSO Hot-Seed Rounds 4+5 `G6SD0002` `3,251` keys with `0/0.0 ms` clean first-run `WORLD_ANCHOR` hits). Native 1440p 1:1 max quality (no upscaling): RX 9070 **`60.8–61.3 fps`** downtown (`city_1209` `16.32 ms` / `city_2148` `16.44 ms`, both `0` frames `>33.3 ms`) / **`55.8 fps`** driving (`17.91 ms`) / `72.75 fps` opening regression (`0` frames `>33.3 ms`); RTX 4060 Ti 16 GB (measured on `0.0.15`; not re-tested on `0.0.17a`) clean first run **`25.8 fps`** downtown (`25.3 fps` warm). Hardware verified on real machines so far: **AMD RX 9070 16 GB (Win11)**, **AMD RDNA2 `0x13C0` (Win11, exact `32.0.21045.35002` driver full `96,375/96,375` Step 8 prewarm verified)**, and **NVIDIA RTX 4060 Ti 16 GB (Win10 22H2)**. Roadmap: general performance optimization -> fine-grained graphics options & settings UI -> 8 GB VRAM / older-architecture support (see System Requirements). Per-release notes are below.
 >
+> **Open-Source Release (GNU GPL v3.0)**: The **core native runtime source (`runtime/native/`, `runtime/platform/`) and full offline toolchain (`tools/pe_relinker/`, `tools/rpf9_cooker/`, `tools/bink_cooker/`, `tools/pso_prewarm/`, `tools/shader_compiler/`, `tools/arch_guard/`, etc.) are now open-source under GNU GPL v3.0**. Anyone can inspect the code, run `bridge_guard.py`, and build directly from source to independently verify our zero-forwarding, zero-translation native D3D12 architecture.
+> - GitHub: https://github.com/Native-Game-S/doomsday
+> - GTA HUB Mirror: https://git.gtahub.st/doomsday-native/doomsday
+> - **Zero Game Assets**: This repository contains ONLY original source code and documentation — no original game binaries, copyrighted assets, keys, or cooked data.
+>
 > **Notice**: This project is not affiliated with Rockstar Games or Take-Two Interactive and contains **no original game files, copyrighted game assets, or keys**; users must supply their own legally owned Xbox Series original files (version `1.0.2.1`). This repository is for interoperability research and a homegrown port.
 
 
 
-This is the public repository for `doomsday` (a native Windows / D3D12 port of the Xbox Series edition). It contains three parts:
+This is the complete open-source repository for `doomsday` (a native Windows / D3D12 port of the Xbox Series edition). It contains four parts:
 
-1. **Open-Source Launcher UI Shell** ([`tools/installer/`](tools/installer/), **MIT License**): single-EXE WPF installer and launcher UI, hardware/storage checks, cooking pipeline orchestration, resolution and native keyboard/mouse preferences, GitHub Releases auto-updater, and standalone regression tests.
-2. **GPL-3.0 Offline Shader Compiler Corresponding Source** ([`tools/shader_compiler/`](tools/shader_compiler/), **GNU GPL v3.0**): standalone external CLI tool `shader_compiler.exe` and its GFX10.3 → SM 6.6 DXIL translator library `gfx10_dxil`.
-3. **Ready-to-Cook Binary Releases** (see [**GitHub Releases**](https://github.com/Native-Game-S/doomsday/releases)): complete runnable launcher, native runtime libraries, and offline cooking toolchain. Players supply their own legally obtained original game files to translate and play locally.
+1. **Core Native Runtime Source** ([`runtime/native/`](runtime/native/), [`runtime/platform/`](runtime/platform/), **GNU GPL v3.0**): native D3D12 graphics/memory/sync/DXR backend (`doomsday_native.dll`) and Windows platform services (`doomsday_platform.dll`: audio/XMA2/Opus, native Raw Input KBM, DirectStorage, saves, video).
+2. **Offline Cooking, Relinking & Audit Toolchain** ([`tools/`](tools/), **GNU GPL v3.0**): build-time PE relinker `pe_relinker`, asset/texture cooker `rpf9_cooker`, D3D12 hardware video cooker `bink_cooker`, offline GFX10.3 → SM 6.6 DXIL shader compiler `shader_compiler` (`gfx10_dxil`), PSO prewarmer `pso_prewarm`, architecture guard `arch_guard/bridge_guard.py`, and GPU healthcheck `gpu_healthcheck`.
+3. **Launcher UI Shell** ([`tools/installer/`](tools/installer/), **MIT License**): single-EXE WPF installer/launcher UI, hardware/storage checks, auto-updater, and standalone regression tests.
+4. **Native Architecture & Audit Documentation** ([`docs/`](docs/), **GNU GPL v3.0**): `ABI_BOUNDARY.md`, `BRIDGE_INVENTORY.md`, `OPEN_SOURCE_AUDIT.md`, and subsystem design reports.
 
-> **Open-Source Boundary**: Only the launcher UI shell (`tools/installer/`) and the legally required GPL-3.0 corresponding source (`tools/shader_compiler/`) are open-source. **The core native runtime libraries (`doomsday_native.dll`, `doomsday_platform.dll`) and offline cooking toolchain (`rpf9_cooker`, `bink_cooker`, `pe_relinker`, `pso_prewarm`, `adapter_probe`, `xm_c.dll`, etc.) are closed-source proprietary components**, distributed solely as binaries in GitHub Releases and not included as source in this repository.
+> **License Boundary**: Core runtime libraries, offline tools, docs, and scripts are licensed under **GNU GPL v3.0** (see [`COPYING`](COPYING) and [`LICENSE`](LICENSE)). The WPF launcher UI shell (`tools/installer/`) remains **MIT-licensed**. Third-party permissive notices and Microsoft redistributables (included only in binary Releases, not committed as binaries in this source repository) are documented in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
 >
 > **Asset & Copyright Disclaimer**: Neither this repository nor any GitHub Release package contains **any original game files, copyrighted game assets, cryptographic keys, or pre-translated assets**. Users must supply their own legally obtained Xbox Series original files (version `1.0.2.1`).
 
@@ -194,14 +200,63 @@ See the root [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NO
   - Scoped strictly to `tools/shader_compiler/`, containing the standalone batch shader compiler `shader_compiler` (`src/main.rs`) and its translator library `gfx10_dxil` (derived from the GPL-3.0 upstream project VIctory / larp `crates/victory-shader`).
   - Full GPL-3.0 text: [`tools/shader_compiler/LICENSE`](tools/shader_compiler/LICENSE); upstream attribution, prominent modifications, and corresponding source notice: [`tools/shader_compiler/NOTICE`](tools/shader_compiler/NOTICE).
   - In binary distributions, `tools/shader_compiler.exe` runs **strictly as an independent external CLI subprocess** and is never statically or dynamically linked into any other binary.
-- **Closed-Source Binaries in Releases (Proprietary / All Rights Reserved)**:
-  - Includes `assets/doomsday_native.dll`, `assets/doomsday_platform.dll`, `tools/rpf9_cooker.exe`, `tools/bink_cooker.exe`, `tools/pe_relinker.exe`, `tools/pso_prewarm.exe`, `tools/adapter_probe.exe`, `tools/xm_c.dll`, etc. They contain **zero GPL-3.0 derived source code or copyleft dependencies**. Licensed strictly for personal, non-commercial use; modification, reverse engineering, commercial exploitation, and unauthorized redistribution are prohibited.
+- **Core Native Runtime & Offline Toolchain (`runtime/`, `tools/*`, `docs/`, `scripts/`) — GNU GPL v3.0**:
+  - Includes full source for `doomsday_native.dll`, `doomsday_platform.dll`, `pe_relinker.exe`, `rpf9_cooker.exe`, `bink_cooker.exe`, `pso_prewarm.exe`, `adapter_probe.exe`, `gpu_healthcheck.exe`, `r209_audit.exe`, `xm_c.dll`, and `arch_guard` under GNU GPL v3.0 (full text in [`COPYING`](COPYING)).
 - **Third-Party Permissive & Microsoft Redistributable Components**:
   - All permissive upstream notices (MIT / Apache-2.0 / Unlicense) and Microsoft redistributable notices (`tools/dxil.dll`, `d3d12/D3D12Core.dll` Agility SDK `1.621.0`) are listed in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
 
 ---
 
-## Build & Test from Source
+## Build from source
+
+### 0. Core Runtime & Full Offline Toolchain (Rust Workspace, GNU GPL v3.0)
+
+**Prerequisites**:
+- 64-bit Windows 10 2004+ / Windows 11;
+- Rust toolchain (`x86_64-pc-windows-msvc`, supporting `edition = "2024"`, e.g., `rustc 1.85+`) with MSVC Build Tools & Windows 10/11 SDK;
+- Python 3.10+ (for running `bridge_guard.py`).
+
+#### Build All Core DLLs & Offline Tools
+
+```powershell
+# Build all 9 workspace crates in release mode (add --offline when crates are cached)
+cargo build --release --locked --workspace
+```
+
+Output artifacts in `target/release/`:
+- `doomsday_native.dll` — native D3D12 graphics/memory/sync/DXR backend
+- `doomsday_platform.dll` — native Windows platform services (Raw Input KBM, audio/XMA2/Opus, DirectStorage, saves, video)
+- `pe_relinker.exe` — build-time PE relinker & engine patcher
+- `rpf9_cooker.exe`, `bink_cooker.exe`, `xm_c.dll`, `shader_compiler.exe`, `pso_prewarm.exe`, `adapter_probe.exe`, `gpu_healthcheck.exe`, `r209_audit.exe` — offline cooking & verification tools
+
+> Note: Offline shader signing uses `dxil.dll` from the Windows SDK; running on Windows 10 or packaging requires the unmodified Microsoft `Microsoft.Direct3D.D3D12` (Agility SDK `1.621.0`) `D3D12Core.dll` placed under `d3d12/` (neither Microsoft binary is committed to this source repo; see [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt)).
+
+#### Run Core Unit Tests & Architecture Guard
+
+```powershell
+cargo test --release --locked -p gta6_native --lib
+cargo test --release --locked -p gta6_platform --lib
+cargo test --release --locked -p pe_relinker
+cargo test --release --locked -p rpf9_cooker
+cargo test --release --locked -p bink_cooker
+
+# Architecture guard: verify runtime/ line count, bridge markers & 4B/5B inventory (expects EXIT 0)
+python tools/arch_guard/bridge_guard.py --report --check-inventory
+```
+
+#### Byte-Identical Reproducible Build Verification Against Official Releases
+
+```powershell
+$root = (Get-Location).Path
+$env:CARGO_PROFILE_RELEASE_DEBUG = '0'
+$env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=home$([char]31)--remap-path-prefix=$root=source$([char]31)-C$([char]31)link-arg=/Brepro"
+cargo build --release --locked --workspace
+```
+
+With the same Rust MSVC toolchain, all 9 built artifacts (`doomsday_native.dll`, `doomsday_platform.dll`, `pe_relinker.exe`, `rpf9_cooker.exe`, `bink_cooker.exe`, `shader_compiler.exe`, `pso_prewarm.exe`, `adapter_probe.exe`, `xm_c.dll`) match the shipped `doomsday-0.0.17a.zip` **9/9 bit-for-bit by SHA-256** (see [`docs/native/OPEN_SOURCE_AUDIT.md`](docs/native/OPEN_SOURCE_AUDIT.md) §6).
+
+---
 
 ### 1. Launcher UI Shell (`tools/installer/`, MIT)
 
@@ -302,35 +357,40 @@ Every distributed `tools/shader_compiler.exe` binary maps directly to an exact s
 | `doomsday-0.0.13` (`seq=831`, [`v0.0.13`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.13)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Added pixel-shader non-entry-only `loadInput.f32` implicit-derivative sample coordinate guard (`opt.rs::guard_sunk_input_sample_coords()`, IEEE-754 bit-exact `fadd -0.0`), fixing AMD RDNA2 driver `32.0.21045.35002` Step 8 prewarm `amdxc64+0xcdef1c` null-dereference crashes offline. |
 | `doomsday-0.0.14` (`seq=836`, [`v0.0.14`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.14)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`. |
 | `doomsday-0.0.15` (`seq=868`, [`v0.0.15`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.15)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`. |
-| **`doomsday-0.0.16`** (`seq=881`, [`v0.0.16`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.16)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`. |
+| `doomsday-0.0.16` (`seq=881`, [`v0.0.16`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.16)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`. |
+| `doomsday-0.0.17` (`seq=904`, [`v0.0.17`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.17)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`. |
+| **`doomsday-0.0.17a`** (`seq=910`, [`v0.0.17a`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.17a)) | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | Byte-identical `tools/shader_compiler.exe` to `0.0.13`; full core source now open-source under GPL-3.0. |
 
 ---
 
-## Directory Structure (Open-Source Components Only)
+## Directory Structure
 
 ```text
 .
-├── Cargo.toml                        # Minimal standalone workspace (shader_compiler & gfx10_dxil only)
+├── Cargo.toml                        # Complete 9-crate Rust workspace (runtime + all offline tools)
 ├── Cargo.lock                        # Locked Rust dependencies for offline/reproducible builds
-├── .gitignore
-├── LICENSE                           # License overview (MIT launcher shell / GPL-3.0 shader_compiler / proprietary binaries)
-├── README.md                         # Documentation (Simplified Chinese)
-├── README.en.md                      # Documentation (English)
+├── VERSION                           # Current semantic version (0.0.17a)
+├── COPYING                           # Full GNU GPL v3.0 license text
+├── LICENSE                           # License overview & component boundaries (GPL-3.0 core / MIT launcher)
 ├── THIRD_PARTY_NOTICES.txt           # Third-party permissive & Microsoft redistributable notices
-└── tools/
-    ├── installer/                    # MIT License: open-source WPF launcher UI shell & standalone tests
-    │   ├── Program.cs
-    │   ├── LauncherDirectionH.cs
-    │   ├── NvProfile.cs
-    │   ├── app.manifest
-    │   └── tests/
-    │       ├── LauncherRegressionTests.cs
-    │       └── run_launcher_tests.ps1
-    └── shader_compiler/              # GNU GPL v3.0: standalone offline shader compiler corresponding source
-        ├── LICENSE
-        ├── NOTICE
-        ├── README.md
-        ├── Cargo.toml
-        ├── src/main.rs
-        └── gfx10_dxil/
+├── AGENTS.md                         # Zero-bridge native architecture rules & verification standards
+├── README.md / README.en.md          # Bilingual documentation, build instructions & release history
+├── runtime/                          # GNU GPL v3.0: core native runtime libraries
+│   ├── minidump.rs                   # BlackBox crash minidump helper
+│   ├── native/                       # doomsday_native.dll (D3D12 native graphics/memory/sync/DXR/OSD)
+│   └── platform/                     # doomsday_platform.dll (native KBM, audio/XMA2/Opus, storage, saves)
+├── tools/                            # Offline cooking, relinking, auditing & launcher toolchain
+│   ├── pe_relinker/                  # GNU GPL v3.0: build-time EXE relinker & patch definitions
+│   ├── rpf9_cooker/                  # GNU GPL v3.0: offline asset/texture/signature cooker
+│   ├── bink_cooker/                  # GNU GPL v3.0: D3D12 hardware offline video encoder
+│   ├── shader_compiler/              # GNU GPL v3.0: GFX10.3 → SM 6.6 DXIL offline compiler
+│   ├── pso_prewarm/                  # GNU GPL v3.0: PSO manifest & prewarm utility
+│   ├── arch_guard/                   # GNU GPL v3.0: zero-bridge architecture guard (bridge_guard.py)
+│   ├── gpu_healthcheck/              # GNU GPL v3.0: D3D12 GPU healthcheck utility
+│   ├── r209_audit/                   # GNU GPL v3.0: offline texture layout auditor
+│   ├── installer/                    # MIT License: single-EXE WPF launcher UI shell & regression tests
+│   └── bench/ / creator/ / frame_census/ / routes/ / user_mark/
+├── docs/                             # GNU GPL v3.0: ABI boundary, bridge inventory, audit & design docs
+├── scripts/                          # GNU GPL v3.0: playtest, build, packaging & portable scripts
+└── config/                           # Default runtime settings template
 ```

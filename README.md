@@ -6,17 +6,23 @@
 >
 > **当前状态（`0.0.17a`）**：可安装、可进入 3D 自由漫游、主线任务与驾驶；本版为基于 `0.0.17` 的**键鼠热修小版本（仅含 1 项修复，其余图形/着色器/PSO/主程序与 `0.0.17` 完全一致）**，根治第一章终局《游客陷阱》需要“狂点左键”的挣扎 QTE（背后擒抱白环）点不动的问题（补齐原生 `ActionNode::DispatchInputEvent (0x041c6040)` 回调派发并落地无损 `DigitalEdgeState` 连点边沿队列，实测 10 Hz / 5 Hz 狂点顺畅拉满挣脱反杀，同时恢复常规近战连击输入缓冲；Xbox 手柄保持 100% 原样透传）；`0.0.17` 老用户升级跳过全部第 1–8 步，仅更新启动器与 `doomsday_platform.dll` 秒进游戏。完整保留 `0.0.17` 性能收口成果（BUG #11 追杀区粒子雪崩根治 `19 → 62.2–66.8 fps`、`1% low` 录制尾帧治理、PSO 热集第 4+5 轮 `G6SD0002` `3,251` 键干净首局 `WORLD_ANCHOR=0/0.0 ms`）。1440p 1:1 最高画质无升采样实测：RX 9070 市中心 **`60.8–61.3 fps`**（`city_1209` `16.32 ms` / `city_2148` `16.44 ms`，均 `>33.3 ms = 0`）/ 驾驶 **`55.8 fps`**（`17.91 ms`）/ 新档固定帧 `72.75 fps`（`>33.3 ms = 0`）；RTX 4060 Ti 16 GB（`0.0.15` 实测，本版未追加远程复测）干净首局市区 **`25.8 fps`**（暖局 `25.3 fps`）。已完成实机验证的硬件：**AMD RX 9070 16 GB（Win11）**、**AMD RDNA2 集显 `0x13C0`（Win11，同款 `32.0.21045.35002` 驱动第 8 步 `96,375/96,375` 全通）**、**NVIDIA RTX 4060 Ti 16 GB（Win10 22H2）**；路线图：通用性能优化 → 细分画质选项与设置页 → 8 GB 显存 / 老架构适配（详见配置要求）。每版更新公告见下方。
 >
+> **开源声明（GNU GPL v3.0）**：本项目的**核心原生运行库源码（`runtime/native/`、`runtime/platform/`）与离线转译工具链源码（`tools/pe_relinker/`、`tools/rpf9_cooker/`、`tools/bink_cooker/`、`tools/pso_prewarm/`、`tools/shader_compiler/`、`tools/arch_guard/` 等）现已全面以 GNU GPL v3.0 开源**，欢迎任何人审阅源码、运行 `bridge_guard.py` 并自行从源码构建，独立验证“零运行时转发、零翻译、纯原生 D3D12”。
+> - GitHub 仓库：https://github.com/Native-Game-S/doomsday
+> - GTA HUB 镜像：https://git.gtahub.st/doomsday-native/doomsday
+> - **不含任何游戏资产**：本仓库仅含自研源码与文档，不包含任何原版游戏二进制、版权资产、密钥或转译产物。
+>
 > **声明**：本项目与 Rockstar Games / Take-Two Interactive 无任何关联，**不包含任何游戏原始文件、受版权保护的游戏资产或密钥**；使用者必须自备合法拥有的 Xbox Series 原版文件（版本 `1.0.2.1`）。本仓库仅用于互操作性研究与自制移植开发。
 
 
 
-本仓库是 `doomsday`（Xbox Series 版原生 Windows / D3D12 移植项目）的公开仓库，包含三部分内容：
+本仓库是 `doomsday`（Xbox Series 版原生 Windows / D3D12 移植项目）的完整开源仓库，包含四部分内容：
 
-1. **开源启动器 UI 壳**（[`tools/installer/`](tools/installer/)，**MIT 许可**）：WPF 单文件安装与启动器界面、硬件/磁盘检测、转译调度封装、分辨率与原生键鼠偏好管理、GitHub Releases 自动更新模块与独立回归测试。
-2. **GPL-3.0 离线着色器编译器完整对应源码**（[`tools/shader_compiler/`](tools/shader_compiler/)，**GNU GPL v3.0**）：独立外部命令行工具 `shader_compiler.exe` 及其 GFX10.3 → SM 6.6 DXIL 翻译库 `gfx10_dxil`。
-3. **可转译的二进制发布包**（见 [**GitHub Releases**](https://github.com/Native-Game-S/doomsday/releases)）：包含完整可运行的启动器、原生运行库与离线转译工具链，玩家自备合法原版文件即可在本地完成转译并游玩。
+1. **原生运行库完整源码**（[`runtime/native/`](runtime/native/)、[`runtime/platform/`](runtime/platform/)，**GNU GPL v3.0**）：原生 D3D12 后端（`doomsday_native.dll`）与 Windows 平台服务（`doomsday_platform.dll`：音频/XMA2/Opus、原生键鼠 Raw Input、DirectStorage、存档、视频等）。
+2. **完整离线转译与审计工具链**（[`tools/`](tools/)，**GNU GPL v3.0**）：构建期 PE 重链接器 `pe_relinker`、资产/纹理/签名烘焙器 `rpf9_cooker`、D3D12 硬件视频编码器 `bink_cooker`、离线着色器编译器 `shader_compiler`（`gfx10_dxil`）、PSO 预热器 `pso_prewarm`、架构守卫 `arch_guard/bridge_guard.py` 与显卡体检 `gpu_healthcheck`。
+3. **启动器 UI 壳**（[`tools/installer/`](tools/installer/)，**MIT 许可**）：WPF 单文件安装与启动器界面、硬件/磁盘检测、转译调度、自动更新与独立回归测试。
+4. **原生架构设计文档与审计清单**（[`docs/`](docs/)，**GNU GPL v3.0**）：`ABI_BOUNDARY.md`、`BRIDGE_INVENTORY.md`、`OPEN_SOURCE_AUDIT.md` 及各专项技术报告。
 
-> **开源边界说明**：本项目仅开源上述启动器 UI 壳（`tools/installer/`）与依法必须公开的 GPL-3.0 `tools/shader_compiler/` 对应源码。**核心原生运行库（`doomsday_native.dll`、`doomsday_platform.dll`）与离线转译工具链（`rpf9_cooker`、`bink_cooker`、`pe_relinker`、`pso_prewarm`、`adapter_probe`、`xm_c.dll` 等）为闭源组件**，仅随 GitHub Releases 发布包以二进制形式分发，本仓库不包含其源码。
+> **许可边界说明**：核心运行库、离线工具链、文档与脚本统一采用 **GNU GPL v3.0**（见 [`COPYING`](COPYING) 与 [`LICENSE`](LICENSE)）；启动器 UI 壳（`tools/installer/`）保留 **MIT 许可**；第三方宽松许可组件与微软可再分发二进制（仅随 Release 二进制包附带，不入源码库）见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt)。
 >
 > **免责与资产边界声明**：本仓库与 GitHub Releases 发布包均**不包含任何游戏原始文件、受版权保护的游戏资产、密钥或已转译资产**；使用者须自备合法的 Xbox Series 原版文件（版本 `1.0.2.1`）。
 
@@ -194,14 +200,64 @@
   - 仅限 `tools/shader_compiler/` 子目录，包含独立批量着色器编译器 `shader_compiler`（`src/main.rs`）及其翻译库 `gfx10_dxil`（衍生自 GPL-3.0 上游项目 VIctory / larp `crates/victory-shader`）。
   - 完整 GPL-3.0 正文见 [`tools/shader_compiler/LICENSE`](tools/shader_compiler/LICENSE)，上游署名、显著修改摘要与对应源码说明见 [`tools/shader_compiler/NOTICE`](tools/shader_compiler/NOTICE)。
   - 在发布包中，`tools/shader_compiler.exe` **仅作为独立外部命令行子进程运行**，不静态或动态链接入任何其它二进制，也不共享进程地址空间。
-- **发布包内其余闭源二进制组件（专有许可 / All Rights Reserved）**：
-  - 包括 `assets/doomsday_native.dll`、`assets/doomsday_platform.dll`、`tools/rpf9_cooker.exe`、`tools/bink_cooker.exe`、`tools/pe_relinker.exe`、`tools/pso_prewarm.exe`、`tools/adapter_probe.exe`、`tools/xm_c.dll` 等，**不含任何 GPL-3.0 衍生源码或 Copyleft 依赖**。仅限个人非商业使用，未经许可禁止修改、反编译、商业利用或二次再分发。
+- **核心原生运行库与离线工具链（`runtime/`、`tools/*`、`docs/`、`scripts/`）—— GNU GPL v3.0**：
+  - 包括 `doomsday_native.dll`、`doomsday_platform.dll`、`pe_relinker.exe`、`rpf9_cooker.exe`、`bink_cooker.exe`、`pso_prewarm.exe`、`adapter_probe.exe`、`gpu_healthcheck.exe`、`r209_audit.exe`、`xm_c.dll` 与 `arch_guard` 全部源码，统一按 GNU GPL v3.0（完整正文见 [`COPYING`](COPYING)）开放阅读、修改与再分发。
 - **第三方许可与微软可再分发组件**：
   - 全部宽松许可依赖（MIT / Apache-2.0 / Unlicense）与微软官方可再分发二进制（`tools/dxil.dll`、`d3d12/D3D12Core.dll` Agility SDK `1.621.0`）声明见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt)。
 
 ---
 
-## 从源码构建与测试
+## 从源码构建与测试（Build from source）
+
+### 0. 核心运行库与全部离线工具（Rust Workspace，GNU GPL v3.0）
+
+**环境要求**：
+- 64 位 Windows 10 2004+ / Windows 11；
+- Rust 工具链（`x86_64-pc-windows-msvc`，支持 `edition = "2024"`，如 `rustc 1.85+`）与 MSVC 构建工具（Visual Studio Build Tools / Windows 10/11 SDK）；
+- Python 3.10+（用于运行架构守卫 `bridge_guard.py`）。
+
+#### 一键编译全部核心 DLL 与离线工具
+
+```powershell
+# 完整编译工作区（全部 9 个 crate；离线环境可加 --offline）
+cargo build --release --locked --workspace
+```
+
+编译产物位于 `target/release/`：
+- `doomsday_native.dll` — 原生 D3D12 图形/内存/同步/DXR 后端
+- `doomsday_platform.dll` — Windows 原生平台服务（键鼠 Raw Input、音频/XMA2/Opus、DirectStorage、存档、视频）
+- `pe_relinker.exe` — 构建期游戏 EXE 重链接与原生平台替换工具
+- `rpf9_cooker.exe`、`bink_cooker.exe`、`xm_c.dll`、`shader_compiler.exe`、`pso_prewarm.exe`、`adapter_probe.exe`、`gpu_healthcheck.exe`、`r209_audit.exe` — 离线转译与检测工具
+
+> 提示：运行离线着色器签名需要 Windows SDK 自带的 `dxil.dll`；在 Windows 10 上运行或打包需要从 NuGet 获取官方未改动 `Microsoft.Direct3D.D3D12`（Agility SDK `1.621.0`）的 `D3D12Core.dll` 置于 `d3d12/`（二者均为微软可再分发二进制，不随源码仓库提交，见 [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt)）。
+
+#### 运行核心单元测试与架构守卫
+
+```powershell
+# 原生图形后端单测（118 项）与平台服务/键鼠单测（65 项）
+cargo test --release --locked -p gta6_native --lib
+cargo test --release --locked -p gta6_platform --lib
+cargo test --release --locked -p pe_relinker
+cargo test --release --locked -p rpf9_cooker
+cargo test --release --locked -p bink_cooker
+
+# 架构守卫：校验 runtime/ 行数、桥特征标记与 4B/5B 逐项清单（期望 EXIT 0）
+python tools/arch_guard/bridge_guard.py --report --check-inventory
+```
+
+#### 与官方 Release 二进制包做逐字节 SHA-256 复现核验（Reproducible Build）
+
+```powershell
+$root = (Get-Location).Path
+$env:CARGO_PROFILE_RELEASE_DEBUG = '0'
+$env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=home$([char]31)--remap-path-prefix=$root=source$([char]31)-C$([char]31)link-arg=/Brepro"
+cargo build --release --locked --workspace
+```
+
+在同版本 Rust 工具链下，上述命令生成的 `doomsday_native.dll`、`doomsday_platform.dll`、`pe_relinker.exe`、`rpf9_cooker.exe`、`bink_cooker.exe`、`shader_compiler.exe`、`pso_prewarm.exe`、`adapter_probe.exe`、`xm_c.dll` 与 `doomsday-0.0.17a.zip` 内发布产物 **9/9 逐字节 SHA-256 完全一致**（详见 [`docs/native/OPEN_SOURCE_AUDIT.md`](docs/native/OPEN_SOURCE_AUDIT.md) §6）。
+
+---
 
 ### 1. 启动器 UI 壳（`tools/installer/`，MIT）
 
@@ -302,35 +358,40 @@ cargo test --release --locked -p gfx10_dxil rayquery_gi_tests
 | `doomsday-0.0.13`（`seq=831`，[`v0.0.13`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.13)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | 新增像素着色器非入口块隐式导数采样坐标守卫（`opt.rs::guard_sunk_input_sample_coords()`，严格 IEEE-754 逐比特恒等 `fadd -0.0`），离线根治 AMD RDNA2 驱动 `32.0.21045.35002` 第 8 步预热 `amdxc64+0xcdef1c` 空指针崩溃。 |
 | `doomsday-0.0.14`（`seq=836`，[`v0.0.14`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.14)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致。 |
 | `doomsday-0.0.15`（`seq=868`，[`v0.0.15`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.15)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致。 |
-| **`doomsday-0.0.16`**（`seq=881`，[`v0.0.16`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.16)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致。 |
+| `doomsday-0.0.16`（`seq=881`，[`v0.0.16`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.16)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致。 |
+| `doomsday-0.0.17`（`seq=904`，[`v0.0.17`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.17)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致。 |
+| **`doomsday-0.0.17a`**（`seq=910`，[`v0.0.17a`](https://github.com/Native-Game-S/doomsday/releases/tag/v0.0.17a)） | `B99D2D1BAD127F309B0C982699320797306DE50205E9FED0B381D56E6D61E702` | [`shader-compiler-c3f61d5`](https://github.com/Native-Game-S/doomsday/tree/shader-compiler-c3f61d5) | `tools/shader_compiler.exe` 与 `0.0.13` 逐字节一致；核心源码现已全面以 GPL-3.0 开源。 |
 
 ---
 
-## 目录结构（仅包含开源组件）
+## 目录结构
 
 ```text
 .
-├── Cargo.toml                        # 仅包含 shader_compiler 与 gfx10_dxil 的最小独立 workspace
+├── Cargo.toml                        # 完整 9-crate Rust 工作区（runtime + 全部离线工具）
 ├── Cargo.lock                        # 锁定 Rust 依赖版本，支持离线/可复现构建
-├── .gitignore
-├── LICENSE                           # 许可边界总览（启动器壳 MIT / shader_compiler GPL-3.0 / 发布包闭源声明）
-├── README.md                         # 项目说明（简体中文）：配置要求、构建与发版对照表
-├── README.en.md                      # 项目说明（English）
-├── THIRD_PARTY_NOTICES.txt           # 第三方开源组件与微软可再分发组件（dxil.dll / D3D12Core.dll）声明
-└── tools/
-    ├── installer/                    # MIT 许可：开源启动器 UI 壳（WPF 单文件界面与独立测试）
-    │   ├── Program.cs
-    │   ├── LauncherDirectionH.cs
-    │   ├── NvProfile.cs
-    │   ├── app.manifest
-    │   └── tests/
-    │       ├── LauncherRegressionTests.cs
-    │       └── run_launcher_tests.ps1
-    └── shader_compiler/              # GNU GPL v3.0：独立离线着色器编译器完整对应源码
-        ├── LICENSE
-        ├── NOTICE
-        ├── README.md
-        ├── Cargo.toml
-        ├── src/main.rs
-        └── gfx10_dxil/
+├── VERSION                           # 当前语义化版本号（0.0.17a）
+├── COPYING                           # GNU GPL v3.0 完整正文
+├── LICENSE                           # 组件许可边界总览（核心 GPL-3.0 / 启动器 MIT）
+├── THIRD_PARTY_NOTICES.txt           # 第三方宽松许可与微软可再分发组件声明
+├── AGENTS.md                         # 零桥原生移植架构约束与验收规则
+├── README.md / README.en.md          # 中英文项目说明、构建指南与发版记录
+├── runtime/                          # GNU GPL v3.0：原生核心运行库源码
+│   ├── minidump.rs                   # 黑匣子崩溃转储辅助
+│   ├── native/                       # doomsday_native.dll（D3D12 原生图形/内存/同步/DXR/OSD）
+│   └── platform/                     # doomsday_platform.dll（原生键鼠、音频/XMA2/Opus、存储、存档）
+├── tools/                            # 离线转译、审计与启动器工具链
+│   ├── pe_relinker/                  # GNU GPL v3.0：构建期 EXE 重链接与补丁脚本
+│   ├── rpf9_cooker/                  # GNU GPL v3.0：资产/纹理/签名离线烘焙器
+│   ├── bink_cooker/                  # GNU GPL v3.0：D3D12 硬件视频离线编码器
+│   ├── shader_compiler/              # GNU GPL v3.0：GFX10.3 → SM 6.6 DXIL 离线编译器
+│   ├── pso_prewarm/                  # GNU GPL v3.0：PSO 清单与预热工具
+│   ├── arch_guard/                   # GNU GPL v3.0：零桥架构守卫（bridge_guard.py）
+│   ├── gpu_healthcheck/              # GNU GPL v3.0：D3D12 显卡体检工具
+│   ├── r209_audit/                   # GNU GPL v3.0：纹理布局离线审计工具
+│   ├── installer/                    # MIT 许可：WPF 单文件启动器 UI 壳与独立回归测试
+│   └── bench/ / creator/ / frame_census/ / routes/ / user_mark/
+├── docs/                             # GNU GPL v3.0：ABI 边界、桥清单、开源审计与架构设计文档
+├── scripts/                          # GNU GPL v3.0：本地游玩、构建、打包与便携脚本
+└── config/                           # 默认运行配置模板
 ```

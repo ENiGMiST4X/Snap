@@ -1,13 +1,33 @@
-/target/
-**/target/
+# Build outputs & Rust target directories
+target/
+build/
 *.exe
-*.pdb
 *.dll
+*.pdb
 *.lib
 *.exp
-*.zip
-*.sha256
-*.log
+*.obj
 *.dmp
-.DS_Store
-Thumbs.db
+*.log
+
+# Game assets & cooked outputs (NEVER commit)
+assets/
+redist/
+*.rpf
+*.ttpf
+*.g6rg
+*.mp4
+*.pak
+*.bin
+*.zip
+*.tar.gz
+*.sha256
+
+# Python & IDE caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.vs/
+.vscode/
+.idea/
+.agents/

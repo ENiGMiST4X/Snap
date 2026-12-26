@@ -1,23 +1,48 @@
-doomsday Public Repository — License Overview & Component Boundaries
-====================================================================
+doomsday — License Overview & Component Boundaries
+==================================================
 
-This repository and its accompanying GitHub Releases binary packages contain
-components under distinct licenses with strict process/module boundaries:
+This repository is open-source. Its core native Windows / D3D12 runtime,
+build-time PE relinker, offline asset/video/shader/PSO toolchains, architecture
+auditors, documentation, and scripts are licensed under the **GNU General Public
+License v3.0 (GPL-3.0)**, while the WPF launcher UI shell retains its permissive
+**MIT License**.
 
-1. Launcher UI Shell (`tools/installer/`) — MIT License
-2. Offline Shader Compiler (`tools/shader_compiler/`) — GNU GPL v3.0
-3. Closed-Source Core Runtime & Offline Toolchain Binaries (distributed only
-   in Release archives, NOT present as source in this repository) — Proprietary
-4. Third-Party Permissive Components & Microsoft Redistributables — See
-   `THIRD_PARTY_NOTICES.txt`
+Summary of Component Licenses:
+  1. Core Runtime & Offline Toolchain (`runtime/`, `tools/*` excluding
+     `tools/installer/`, `docs/`, `scripts/`)       — GNU GPL v3.0 (see `COPYING`)
+  2. Offline Shader Compiler (`tools/shader_compiler/`)
+                                                    — GNU GPL v3.0
+  3. Launcher UI Shell (`tools/installer/`)         — MIT License (below)
+  4. Third-Party Permissive Components & Microsoft Redistributables
+                                                    — See `THIRD_PARTY_NOTICES.txt`
 
 --------------------------------------------------------------------
-1. MIT License — Launcher UI Shell (`tools/installer/`)
+1. GNU General Public License v3.0 — Core Runtime, Tools, Docs & Scripts
 --------------------------------------------------------------------
 
-Applies solely to the open-source launcher UI shell source files located under
-`tools/installer/` (and repository documentation files at the root level,
-excluding `tools/shader_compiler/` and third-party license notices).
+Copyright (c) 2026 Native-Game-S
+
+All source code under `runtime/`, `tools/` (except `tools/installer/`),
+`docs/`, `scripts/`, and root workspace configuration files is free software:
+you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+- Full GNU GPL v3.0 license text: `COPYING` (and `tools/shader_compiler/LICENSE`)
+- Upstream attribution & modifications for `tools/shader_compiler/`:
+  `tools/shader_compiler/NOTICE`
+
+--------------------------------------------------------------------
+2. MIT License — Launcher UI Shell (`tools/installer/`)
+--------------------------------------------------------------------
+
+Applies to the standalone WPF launcher UI shell and its regression test suite
+under `tools/installer/`.
 
 MIT License
 
@@ -42,43 +67,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------
-2. GNU General Public License v3.0 — `tools/shader_compiler/`
---------------------------------------------------------------------
-
-The offline shader compiler (`tools/shader_compiler/src/main.rs` and
-`tools/shader_compiler/gfx10_dxil/`) is licensed under the GNU General Public
-License, Version 3.0 (GPL-3.0).
-
-- Complete license text: `tools/shader_compiler/LICENSE`
-- Upstream attribution, modifications & corresponding source notice:
-  `tools/shader_compiler/NOTICE`
-
-In distributed binary packages, `tools/shader_compiler.exe` runs strictly as
-an independent external command-line subprocess during offline shader
-translation and is never statically or dynamically linked into any other
-binary.
-
---------------------------------------------------------------------
-3. Proprietary Closed-Source Binaries (GitHub Releases Only)
---------------------------------------------------------------------
-
-All other binaries distributed in official GitHub Release packages — including
-`assets/doomsday_native.dll`, `assets/doomsday_platform.dll`,
-`tools/rpf9_cooker.exe`, `tools/bink_cooker.exe`, `tools/pe_relinker.exe`,
-`tools/pso_prewarm.exe`, `tools/adapter_probe.exe`, `tools/xm_c.dll`, and
-associated data manifests — are proprietary closed-source software.
-
-Copyright (c) 2026 Native-Game-S. All Rights Reserved.
-
-Permission is granted solely for personal, non-commercial use together with
-the user's own legally obtained original game files. Commercial use,
-modification, reverse engineering, or unauthorized redistribution of these
-proprietary binaries is prohibited.
-
---------------------------------------------------------------------
-4. Third-Party & Microsoft Redistributable Components
+3. Third-Party & Microsoft Redistributable Components
 --------------------------------------------------------------------
 
 Permissive third-party notices (MIT / Apache-2.0 / Unlicense) and Microsoft
-redistributable runtime notices (`tools/dxil.dll`, `d3d12/D3D12Core.dll`) are
-documented in `THIRD_PARTY_NOTICES.txt`.
+redistributable runtime notices (`dxil.dll`, `d3d12/D3D12Core.dll` — not
+committed as binaries in this source repository; distributed unmodified in
+binary release packages) are documented in `THIRD_PARTY_NOTICES.txt`.
+
+--------------------------------------------------------------------
+4. Copyrighted Game Assets Disclaimer
+--------------------------------------------------------------------
+
+This repository contains NO original game binaries, copyrighted game assets,
+cryptographic keys, or pre-translated game data. Users must supply their own
+legally owned Xbox Series original files (version 1.0.2.1).

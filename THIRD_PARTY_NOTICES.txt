@@ -1,12 +1,12 @@
 THIRD-PARTY SOFTWARE NOTICES AND LICENSES
 =========================================
 
-This distribution contains proprietary closed-source components (native runtime
-DLLs and offline preparation tools), an MIT-licensed open-source launcher UI
-shell (`tools/installer/`), permissively licensed third-party components,
-Microsoft redistributable components (`tools/dxil.dll`, `d3d12/D3D12Core.dll`),
-and ONE separately isolated GNU GPL v3.0 standalone CLI executable
-(`tools/shader_compiler.exe`).
+This project is open-source: the core native runtime (`runtime/`), offline
+preparation tools (`tools/*` excluding `tools/installer/`), and offline shader
+compiler (`tools/shader_compiler/`) are licensed under GNU GPL v3.0 (see
+`COPYING` and `LICENSE`), while the WPF launcher UI shell (`tools/installer/`)
+is licensed under the MIT License. This file lists third-party open-source
+components and Microsoft redistributable binaries used in binary releases.
 
 ==============================================================================
 PART A — STANDALONE GPL-3.0 EXTERNAL CLI TOOL (`tools/shader_compiler.exe`)
@@ -16,11 +16,9 @@ PART A — STANDALONE GPL-3.0 EXTERNAL CLI TOOL (`tools/shader_compiler.exe`)
 licensed under the GNU General Public License, Version 3.0 (GPL-3.0). It is
 invoked strictly as a separate OS process during offline shader compilation and
 is NOT linked into any other binary in this package.
-- Full GPL-3.0 license text: `tools/shader_compiler/LICENSE`
-  (in binary packages: `tools/shader_compiler_LICENSE_GPLv3.txt`)
+- Full GPL-3.0 license text: `tools/shader_compiler_LICENSE_GPLv3.txt`
 - Attribution, modifications & corresponding source notice:
-  `tools/shader_compiler/NOTICE`
-  (in binary packages: `tools/shader_compiler_NOTICE.txt`)
+  `tools/shader_compiler_NOTICE.txt`
 
 ==============================================================================
 PART B — MICROSOFT REDISTRIBUTABLE COMPONENTS (`tools/dxil.dll`, `d3d12/D3D12Core.dll`)
