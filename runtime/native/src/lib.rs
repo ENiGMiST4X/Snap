@@ -1177,3 +1177,5 @@ pub unsafe extern "C" fn gta6_native_settings_get_displays_text(
 ) -> usize {
     pc_settings::c_abi_get_displays_text(buf, cap)
 }
+
+mod keybind_hud;

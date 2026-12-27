@@ -619,10 +619,14 @@ namespace GTA6Launcher
 
             Assert(LauncherForm.CanonicalizeToolShaForTokenStatic("rpf9_cooker.exe", LauncherForm.AgilityOnlyRebuildRpf9CookerSha256)
                     == LauncherForm.LegacyByteIdenticalRpf9CookerSha256
+                && LauncherForm.CanonicalizeToolShaForTokenStatic("rpf9_cooker.exe", LauncherForm.PcUiPrefabs0019Rpf9CookerSha256)
+                    == LauncherForm.Legacy0018Rpf9CookerSha256
                 && LauncherForm.CanonicalizeToolShaForTokenStatic("rpf9_cooker.exe", "OTHER_SHA") == "OTHER_SHA"
                 && LauncherForm.CanonicalizeToolShaForTokenStatic("bink_cooker.exe", LauncherForm.AgilityOnlyRebuildRpf9CookerSha256)
                     == LauncherForm.AgilityOnlyRebuildRpf9CookerSha256
                 && LauncherForm.CanonicalizeToolShaForTokenStatic("bink_cooker.exe", LauncherForm.D3d12HwRebuildBinkCookerSha256)
+                    == LauncherForm.LegacyByteIdenticalBinkCookerSha256
+                && LauncherForm.CanonicalizeToolShaForTokenStatic("bink_cooker.exe", LauncherForm.Rebuild0019BinkCookerSha256)
                     == LauncherForm.LegacyByteIdenticalBinkCookerSha256
                 && LauncherForm.CanonicalizeToolShaForTokenStatic("bink_cooker.exe", "OTHER_BINK_SHA") == "OTHER_BINK_SHA",
                 "core_rpf9_and_bink_token_equivalence");

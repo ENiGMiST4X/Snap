@@ -4012,6 +4012,13 @@ namespace GTA6Launcher {
             "6A9055E4B104C1720DE24E192C03DDDF80C8C432D2A1FDC5984235AD88C38EB1";
         internal const string AgilityOnlyRebuildRpf9CookerSha256 =
             "2C706E56C9FD18844CB109DEFB47C84897714A7F9A05C164113BFD93EF3E5522";
+        // 0.0.19 rpf9_cooker.exe only adds PC Settings UI RBF0 prefab cooking on data.rpf (4 tiny UI
+        // files, ~1.3s in-place via EnsurePcUiPrefabsCooked during Step 7) while keeping every other
+        // RPF9, TTPF, G6RG, and G6PR shaders.rpf byte-identical to 0.0.18-0.0.18d.
+        internal const string Legacy0018Rpf9CookerSha256 =
+            "0B561B8EA13528C9A1AD51BA18D044BFD07328C7626A4CD605493C7E73C986A5";
+        internal const string PcUiPrefabs0019Rpf9CookerSha256 =
+            "CCC3751807A728B0D931DFF6DAC2DC9154F79CD870BA2F4CDAEDF9DED1E3097F";
 
         // Previous bink_cooker.exe (0.0.1-0.0.5) produced compatible PC H.264 MP4 + index.bin outputs;
         // 0.0.6 upgrades only the encoder backend (cross-vendor native D3D12 Video Encoder + Agility SDK
@@ -4022,14 +4029,21 @@ namespace GTA6Launcher {
             "17036D24F5657C5AB70A807AF68181E6BC853572F6DE968F95CA99A85C49AD84";
         internal const string D3d12HwRebuildBinkCookerSha256 =
             "60E9A89F940538C609773F7D4876E15939C2FAB0B00587CA0E53273FB044A1B4";
+        internal const string Rebuild0019BinkCookerSha256 =
+            "C00098857CCCE2B53E6C132B92681FFC8CA2A0B632D736CA0C9849B88AF93385";
 
         internal static string CanonicalizeToolShaForTokenStatic(string toolName, string actualSha) {
-            if (string.Equals(toolName, "rpf9_cooker.exe", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(actualSha, AgilityOnlyRebuildRpf9CookerSha256, StringComparison.OrdinalIgnoreCase)) {
-                return LegacyByteIdenticalRpf9CookerSha256;
+            if (string.Equals(toolName, "rpf9_cooker.exe", StringComparison.OrdinalIgnoreCase)) {
+                if (string.Equals(actualSha, AgilityOnlyRebuildRpf9CookerSha256, StringComparison.OrdinalIgnoreCase)) {
+                    return LegacyByteIdenticalRpf9CookerSha256;
+                }
+                if (string.Equals(actualSha, PcUiPrefabs0019Rpf9CookerSha256, StringComparison.OrdinalIgnoreCase)) {
+                    return Legacy0018Rpf9CookerSha256;
+                }
             }
             if (string.Equals(toolName, "bink_cooker.exe", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(actualSha, D3d12HwRebuildBinkCookerSha256, StringComparison.OrdinalIgnoreCase)) {
+                (string.Equals(actualSha, D3d12HwRebuildBinkCookerSha256, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(actualSha, Rebuild0019BinkCookerSha256, StringComparison.OrdinalIgnoreCase))) {
                 return LegacyByteIdenticalBinkCookerSha256;
             }
             return actualSha ?? "";
@@ -6079,10 +6093,58 @@ namespace GTA6Launcher {
             if (File.Exists(dstExe)) File.Delete(dstExe);
             File.Move(tmpExe, dstExe);
             SyncRuntimeDllsToOutputAssets();
+            EnsurePcUiPrefabsCooked(exePath);
             SetProgress(7, "配置显卡驱动参数", 1, 2, 0.5);
 
             ApplyNvidiaDrsIfNeeded();
             SetProgress(7, "生成 PC 原生执行文件与驱动配置", 2, 2, 1.0);
+        }
+
+        private int RunToolReturnCode(string toolPath, string arguments) {
+            var psi = CreateToolStartInfoStatic(toolPath, arguments, _rootDir, _assetsDir, _buildDir, null);
+            using (var p = Process.Start(psi)) {
+                if (p == null) return -1;
+                string stderr = null;
+                var errThread = new Thread(delegate() {
+                    try { stderr = p.StandardError.ReadToEnd(); } catch { }
+                });
+                errThread.IsBackground = true;
+                errThread.Start();
+                try { p.StandardOutput.ReadToEnd(); } catch { }
+                errThread.Join();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+        }
+
+        private void EnsurePcUiPrefabsCooked(string exePath) {
+            string dataRpf = Path.Combine(_assetsDir, "data.rpf");
+            if (!File.Exists(dataRpf)) return;
+            string cookerPath = Path.Combine(_toolsDir, "rpf9_cooker.exe");
+            if (!File.Exists(cookerPath)) return;
+            string verifyArgs = string.Format(CultureInfo.InvariantCulture,
+                "--exe {0} verify-pc-ui-prefabs {1}", Quote(exePath), Quote(dataRpf));
+            if (RunToolReturnCode(cookerPath, verifyArgs) == 0) {
+                AppendLog("[PC_UI_PREFABS] assets\\data.rpf 已包含 PC 原生设置页布局模板，跳过秒级增量烘焙");
+                return;
+            }
+            AppendLog("[PC_UI_PREFABS] 检测到旧版 assets\\data.rpf，正在秒级原位烘焙 PC 设置页 RBF0 布局模板（~1.3s，不重跑大文件）...");
+            string tmpRpf = dataRpf + ".pc_ui_tmp";
+            if (File.Exists(tmpRpf)) File.Delete(tmpRpf);
+            string cookArgs = string.Format(CultureInfo.InvariantCulture,
+                "--exe {0} cook-pc-ui-prefabs {1} {2} --level 3",
+                Quote(exePath), Quote(dataRpf), Quote(tmpRpf));
+            RunTool(7, "rpf9_cooker:cook-pc-ui-prefabs", "rpf9_cooker.exe", cookArgs, null);
+            string verifyTmpArgs = string.Format(CultureInfo.InvariantCulture,
+                "--exe {0} verify-pc-ui-prefabs {1}", Quote(exePath), Quote(tmpRpf));
+            RunTool(7, "rpf9_cooker:verify-pc-ui-prefabs", "rpf9_cooker.exe", verifyTmpArgs, null);
+            if (File.Exists(dataRpf)) File.Delete(dataRpf);
+            File.Move(tmpRpf, dataRpf);
+            string sigArgs = string.Format(CultureInfo.InvariantCulture,
+                "--exe {0} build-signature-manifest {1} {2}",
+                Quote(exePath), Quote(_assetsDir), Quote(Path.Combine(_assetsDir, "pc_rpf9_signatures.tsv")));
+            RunTool(7, "build-signature-manifest:pc-ui-prefabs", "rpf9_cooker.exe", sigArgs, null);
+            AppendLog("[PC_UI_PREFABS] assets\\data.rpf 与 pc_rpf9_signatures.tsv 秒级增量更新完成");
         }
 
         private void ApplyNvidiaDrsIfNeeded() {

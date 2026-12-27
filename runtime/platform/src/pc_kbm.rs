@@ -28,7 +28,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
 use std::time::Instant;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::UI::Input::{
@@ -36,9 +36,9 @@ use windows_sys::Win32::UI::Input::{
     RID_INPUT, RIDEV_DEVNOTIFY, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, PostMessageW, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
-    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
-    RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics, PostMessageW, RI_KEY_BREAK,
+    RI_KEY_E0, RI_KEY_E1, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN,
+    RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
     RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN,
     RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_WHEEL, SIZE_MINIMIZED, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
     SM_CYSCREEN, SM_CYVIRTUALSCREEN, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_APP,
@@ -46,8 +46,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_KILLFOCUS, WM_MOUSEMOVE, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+#[link(name = "user32")]
 unsafe extern "system" {
     fn GetKeyState(nVirtKey: i32) -> i16;
+    fn ScreenToClient(hwnd: HWND, lp_point: *mut POINT) -> i32;
 }
 
 const GIDC_REMOVAL: u32 = 2;
@@ -774,11 +776,24 @@ impl KbmCollector {
         if frame_dx.abs() + frame_dy.abs() >= 3 {
             note_kbm_activity("mouse_move");
         }
+        let is_test_dev = device == TEST_DRIVER_DEVICE_ID;
+        let map_live = is_map_canvas_live_fast();
         if (self.mouse_buttons_held & (MOUSE_BTN_LEFT | MOUSE_BTN_MIDDLE)) != 0
             && (frame_dx != 0 || frame_dy != 0)
         {
             self.map_drag_dx = self.map_drag_dx.saturating_add(frame_dx);
             self.map_drag_dy = self.map_drag_dy.saturating_add(frame_dy);
+        }
+        if map_live && (frame_dx != 0 || frame_dy != 0) {
+            let cur_norm = if is_test_dev {
+                advance_synthetic_map_cursor(frame_dx as i32, frame_dy as i32)
+            } else {
+                sync_cursor_from_registered_hwnd().unwrap_or_else(map_cursor_norm)
+            };
+            MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+            map_mouse()
+                .lock()
+                .on_move(frame_dx as i32, frame_dy as i32, cur_norm);
         }
 
         // Intercept mouse button / wheel press for active native Settings keybind capture
@@ -813,6 +828,25 @@ impl KbmCollector {
             }
         }
 
+        let cursor_in_client = if is_test_dev {
+            true
+        } else if (button_flags
+            & (RI_MOUSE_LEFT_BUTTON_DOWN
+                | RI_MOUSE_RIGHT_BUTTON_DOWN
+                | RI_MOUSE_MIDDLE_BUTTON_DOWN
+                | RI_MOUSE_BUTTON_4_DOWN
+                | RI_MOUSE_BUTTON_5_DOWN
+                | RI_MOUSE_WHEEL) as u16)
+            != 0
+        {
+            sync_cursor_from_registered_hwnd().is_some()
+        } else {
+            true
+        };
+        if (button_flags & RI_MOUSE_RIGHT_BUTTON_DOWN as u16) != 0 {
+            LAST_RMB_IN_CLIENT.store(cursor_in_client, Ordering::Release);
+        }
+
         let mut any_new_down = false;
         let btn_specs: [(usize, u8, u16, u16); 5] = [
             (0, MOUSE_BTN_LEFT, RI_MOUSE_LEFT_BUTTON_DOWN as u16, RI_MOUSE_LEFT_BUTTON_UP as u16),
@@ -835,6 +869,38 @@ impl KbmCollector {
                 self.mouse_buttons_held &= !bit;
             }
         }
+        if map_live {
+            let now_us = map_clock_us();
+            let norm = map_cursor_norm();
+            let mut mm = map_mouse().lock();
+            if (button_flags & RI_MOUSE_LEFT_BUTTON_DOWN as u16) != 0 && cursor_in_client {
+                MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+                mm.on_btn_down(MapMouseBtn::Left, norm);
+            }
+            if (button_flags & RI_MOUSE_LEFT_BUTTON_UP as u16) != 0 {
+                mm.on_btn_up(MapMouseBtn::Left, now_us);
+            }
+            if (button_flags & RI_MOUSE_MIDDLE_BUTTON_DOWN as u16) != 0 && cursor_in_client {
+                MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+                mm.on_btn_down(MapMouseBtn::Middle, norm);
+            }
+            if (button_flags & RI_MOUSE_MIDDLE_BUTTON_UP as u16) != 0 {
+                mm.on_btn_up(MapMouseBtn::Middle, now_us);
+            }
+            if (button_flags & RI_MOUSE_RIGHT_BUTTON_DOWN as u16) != 0 && cursor_in_client {
+                mm.on_btn_down(MapMouseBtn::Right, norm);
+                mm.on_rmb_press(now_us);
+            }
+            if (button_flags & RI_MOUSE_RIGHT_BUTTON_UP as u16) != 0 {
+                mm.on_btn_up(MapMouseBtn::Right, now_us);
+            }
+            if (button_flags & RI_MOUSE_BUTTON_4_DOWN as u16) != 0 && cursor_in_client {
+                mm.push_pulse(MapPulseKind::TabPrev, now_us);
+            }
+            if (button_flags & RI_MOUSE_BUTTON_5_DOWN as u16) != 0 && cursor_in_client {
+                mm.push_pulse(MapPulseKind::TabNext, now_us);
+            }
+        }
         if any_new_down {
             self.last_edge_qpc = qpc;
             note_kbm_activity("mouse_btn");
@@ -848,16 +914,21 @@ impl KbmCollector {
             let delta = (button_data as i16) as i32;
             self.mouse_wheel = self.mouse_wheel.saturating_add(delta);
             self.mouse_wheel_delta_pending = self.mouse_wheel_delta_pending.saturating_add(delta);
-            if delta > 0 {
+            if map_live && cursor_in_client && delta != 0 {
+                MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+                map_mouse().lock().queue_wheel(delta);
+                self.last_edge_qpc = qpc;
+                note_kbm_activity(if delta > 0 { "map_wheel_in" } else { "map_wheel_out" });
+            } else if delta > 0 {
                 let detents = ((delta + 119) / 120).max(1) as u32;
                 self.mouse_wheel_up_pending =
-                    self.mouse_wheel_up_pending.saturating_add(detents).min(4);
+                    self.mouse_wheel_up_pending.saturating_add(detents).min(6);
                 self.last_edge_qpc = qpc;
                 note_kbm_activity("wheel_up");
             } else if delta < 0 {
                 let detents = (((-delta) + 119) / 120).max(1) as u32;
                 self.mouse_wheel_down_pending =
-                    self.mouse_wheel_down_pending.saturating_add(detents).min(4);
+                    self.mouse_wheel_down_pending.saturating_add(detents).min(6);
                 self.last_edge_qpc = qpc;
                 note_kbm_activity("wheel_dn");
             }
@@ -1050,11 +1121,118 @@ static COLLECTOR: OnceLock<Mutex<KbmCollector>> = OnceLock::new();
 static REGISTERED_HWND: AtomicUsize = AtomicUsize::new(0);
 static RAW_INPUT_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// Client cursor position (from `WM_MOUSEMOVE` or test script `MAPCUR`) for Big Map native cursor.
+/// Client cursor position (from `WM_MOUSEMOVE`, `GetCursorPos`+`ScreenToClient`, or test `MAPCUR`).
 static CLIENT_CURSOR_X: AtomicI32 = AtomicI32::new(-1);
 static CLIENT_CURSOR_Y: AtomicI32 = AtomicI32::new(-1);
 static CLIENT_W: AtomicI32 = AtomicI32::new(1920);
 static CLIENT_H: AtomicI32 = AtomicI32::new(1080);
+static MAP_CURSOR_NX_BITS: AtomicU32 = AtomicU32::new(0x3f00_0000); // 0.5f32
+static MAP_CURSOR_NY_BITS: AtomicU32 = AtomicU32::new(0x3f00_0000); // 0.5f32
+static MAP_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_RMB_IN_CLIENT: AtomicBool = AtomicBool::new(true);
+
+/// Live RAGE `MapInputHandler*` / `MapCam*` state observed directly on the map thread.
+static LIVE_MAP_HANDLER: AtomicUsize = AtomicUsize::new(0);
+static LIVE_MAP_CAM: AtomicUsize = AtomicUsize::new(0);
+static LAST_MAP_UPDATE_QPC: AtomicI64 = AtomicI64::new(0);
+
+#[inline]
+fn map_cursor_norm() -> [f32; 2] {
+    [
+        f32::from_bits(MAP_CURSOR_NX_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+        f32::from_bits(MAP_CURSOR_NY_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+    ]
+}
+
+#[inline]
+fn store_client_cursor(x: i32, y: i32, cw: i32, ch: i32) -> [f32; 2] {
+    let w = cw.max(1);
+    let h = ch.max(1);
+    CLIENT_CURSOR_X.store(x, Ordering::Relaxed);
+    CLIENT_CURSOR_Y.store(y, Ordering::Relaxed);
+    CLIENT_W.store(w, Ordering::Relaxed);
+    CLIENT_H.store(h, Ordering::Relaxed);
+    let nx = (x as f32 / w as f32).clamp(0.0, 1.0);
+    let ny = (y as f32 / h as f32).clamp(0.0, 1.0);
+    MAP_CURSOR_NX_BITS.store(nx.to_bits(), Ordering::Relaxed);
+    MAP_CURSOR_NY_BITS.store(ny.to_bits(), Ordering::Relaxed);
+    [nx, ny]
+}
+
+/// Refreshes client dimensions & cursor position from the registered HWND.
+/// Returns `Some([nx, ny])` iff the cursor is currently inside the game window client area.
+fn sync_cursor_from_registered_hwnd() -> Option<[f32; 2]> {
+    let hwnd = REGISTERED_HWND.load(Ordering::Acquire) as HWND;
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+        return None;
+    }
+    let cw = rect.right - rect.left;
+    let ch = rect.bottom - rect.top;
+    if cw < 64 || ch < 64 {
+        return None;
+    }
+    CLIENT_W.store(cw, Ordering::Relaxed);
+    CLIENT_H.store(ch, Ordering::Relaxed);
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 || unsafe { ScreenToClient(hwnd, &mut pt) } == 0 {
+        return None;
+    }
+    if pt.x < 0 || pt.y < 0 || pt.x >= cw || pt.y >= ch {
+        return None;
+    }
+    Some(store_client_cursor(pt.x, pt.y, cw, ch))
+}
+
+fn advance_synthetic_map_cursor(dx: i32, dy: i32) -> [f32; 2] {
+    let cw = CLIENT_W.load(Ordering::Relaxed).max(1);
+    let ch = CLIENT_H.load(Ordering::Relaxed).max(1);
+    let cx = CLIENT_CURSOR_X.load(Ordering::Relaxed);
+    let cy = CLIENT_CURSOR_Y.load(Ordering::Relaxed);
+    let base_x = if cx >= 0 { cx } else { cw / 2 };
+    let base_y = if cy >= 0 { cy } else { ch / 2 };
+    let nx_px = (base_x + dx).clamp(0, cw - 1);
+    let ny_px = (base_y + dy).clamp(0, ch - 1);
+    store_client_cursor(nx_px, ny_px, cw, ch)
+}
+
+#[inline]
+fn map_clock_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+#[inline]
+fn ptr_ok_user(addr: usize) -> bool {
+    addr >= 0x1_0000 && (addr >> 47) == 0 && (addr & 3) == 0
+}
+
+#[inline]
+fn is_map_canvas_live_fast() -> bool {
+    if is_settings_open() {
+        return false;
+    }
+    let last = LAST_MAP_UPDATE_QPC.load(Ordering::Acquire);
+    if last == 0 {
+        return false;
+    }
+    let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire);
+    let cam = LIVE_MAP_CAM.load(Ordering::Acquire);
+    if !ptr_ok_user(handler) || !ptr_ok_user(cam) {
+        return false;
+    }
+    let elapsed = query_qpc().saturating_sub(last);
+    let max_ticks = (qpc_freq_hz() * 0.25) as i64;
+    elapsed >= 0 && elapsed <= max_ticks.max(1)
+}
 
 pub const WM_APP_KBM_CAPTURE_SYNC: u32 = WM_APP + 0x6B;
 
@@ -1414,6 +1592,20 @@ pub unsafe extern "system" fn gta6_pc_kbm_register_hwnd(hwnd: *mut c_void) {
     }
     let hwnd_val = hwnd as usize;
     REGISTERED_HWND.store(hwnd_val, Ordering::Release);
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetClientRect(hwnd as HWND, &mut rect) } != 0 {
+        let cw = rect.right - rect.left;
+        let ch = rect.bottom - rect.top;
+        if cw >= 64 && ch >= 64 {
+            CLIENT_W.store(cw, Ordering::Relaxed);
+            CLIENT_H.store(ch, Ordering::Relaxed);
+        }
+    }
     // Initialize live config eagerly on startup so logs show loaded source/path.
     let _ = live_config();
     let devices = [RAWINPUTDEVICE {
@@ -1490,8 +1682,28 @@ pub unsafe extern "system" fn gta6_pc_kbm_on_wnd_msg(
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            CLIENT_CURSOR_X.store(x, Ordering::Relaxed);
-            CLIENT_CURSOR_Y.store(y, Ordering::Relaxed);
+            let mut cw = CLIENT_W.load(Ordering::Relaxed).max(1);
+            let mut ch = CLIENT_H.load(Ordering::Relaxed).max(1);
+            if !_hwnd.is_null() {
+                let mut rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if unsafe { GetClientRect(_hwnd as HWND, &mut rect) } != 0 {
+                    let rw = rect.right - rect.left;
+                    let rh = rect.bottom - rect.top;
+                    if rw >= 64 && rh >= 64 {
+                        cw = rw;
+                        ch = rh;
+                    }
+                }
+            }
+            let _ = store_client_cursor(x, y, cw, ch);
+            if is_map_canvas_live_fast() {
+                MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+            }
             return 0;
         }
         WM_INPUT_DEVICE_CHANGE => {
@@ -1642,6 +1854,8 @@ const RVA_UI_COMP_IS_VISIBLE: usize = 0x000e_87b0;
 const RVA_UI_COMP_IS_OPEN: usize = 0x0006_e5d0;
 const RVA_UI_COMP_GET_STATE: usize = 0x006a_ffb0;
 const RVA_GET_PED_VEH_COMP: usize = 0x04dd_7540;
+/// `IsSubmarineComponentActive(veh_entity_id) -> bool` (verified at `0x049fc65d -> 0x04dd09f0`).
+const RVA_IS_VEH_SUBMARINE: usize = 0x04dd_09f0;
 const RVA_GET_PED_WEAPON_MGR: usize = 0x050e_1520;
 /// Active `CTaskItemInteraction` (Task ID `0x162`) lookup + `IsInspectingItem` predicate.
 /// Verified verbatim in EXE `0x036ed8a0` (Stow), `0x036b3290` (Flip `[X]`), `0x036b0c00` (ShowText `[Y]`).
@@ -1665,10 +1879,20 @@ const RVA_HUD_SET_FULL_CIRCLE: usize = 0x0227_1350;
 const RVA_HUD_UPDATE_RING: usize = 0x0227_2390;
 const RVA_HUD_SET_ACTIVE_HIGHLIGHT: usize = 0x0227_2350;
 
-// Big Map native camera & cursor RVAs (verified in `MapInputHandler::Update` `0x02322ea0`):
+// Big Map native camera, cursor & zoom RVAs (verified in `doomsday.exe` v1.0.2.1):
+const RVA_MAP_MGR: usize = 0x074f_c260;
+const RVA_MAP_INPUT_HANDLER_VTBL: usize = 0x061b_ae50;
 const RVA_MAP_GET_CAM_ORIG: usize = 0x0232_4020;
 const RVA_MAP_SET_CURSOR_ORIG: usize = 0x0232_46d0;
+const RVA_MAP_INIT_CURSOR: usize = 0x0232_4060;
+const RVA_MAP_SET_CURSOR_ACTIVE: usize = 0x0232_40c0;
+const RVA_MAP_MARK_PANNED: usize = 0x0232_4120;
 const RVA_MAP_ADD_TARGET_DELTA: usize = 0x022d_aac0;
+const RVA_MAP_ZOOM_STEP_PIVOT: usize = 0x022d_af20;
+const RVA_MAP_SCREEN_NORM_TO_WORLD: usize = 0x022d_a8c0;
+const RVA_MAP_SET_INTERIOR_MODE: usize = 0x022d_a980;
+const RVA_MAP_ON_DRAG_POST: usize = 0x022c_9be0;
+const RVA_MAP_MGR_RESET_IDLE: usize = 0x022d_dfc0;
 
 const HASH_UI_PAUSE_MENU: u32 = 0x01c4_6ad2;
 const HASH_UI_SETTINGS_MENU: u32 = 0x7241_7e17;
@@ -2744,10 +2968,381 @@ fn lockpick_gauge() -> &'static Mutex<LockpickHoldGauge> {
     LOCKPICK_GAUGE.get_or_init(|| Mutex::new(LockpickHoldGauge::default()))
 }
 
+// ============================================================================
+// Pure Native Big Map Mouse & Menu Scroll / Back State Machines
+// ============================================================================
+
+/// Squared pixel movement threshold (`5 px`) before a Big Map button press becomes a drag-pan.
+const MAP_DRAG_THRESHOLD_SQ: i32 = 25;
+const MAP_PULSE_MIN_US: u64 = 65_000;
+const MAP_PULSE_MIN_POLLS: u32 = 2;
+const MAP_PULSE_MAX_US: u64 = 160_000;
+const DEFAULT_MAP_DRAG_SENS: f32 = 2.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapMouseBtn {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapPulseKind {
+    Accept,
+    Cancel,
+    Poi,
+    TabPrev,
+    TabNext,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapPulseOutputs {
+    pub accept: bool,
+    pub cancel: bool,
+    pub poi: bool,
+    pub tab_prev: bool,
+    pub tab_next: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapDragStep {
+    pub prev_norm: [f32; 2],
+    pub cur_norm: [f32; 2],
+    pub dx_px: i32,
+    pub dy_px: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MapBtnHeld {
+    last_norm: [f32; 2],
+    acc_dx: i32,
+    acc_dy: i32,
+    dragged: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MapPulse {
+    kind: MapPulseKind,
+    start_us: u64,
+    polls: u32,
+}
+
+/// Pure, unit-testable state machine separating Big Map short clicks (Waypoint / POI / Back)
+/// from click-and-drag panning, plus cursor-pivot scroll zoom accumulation.
+#[derive(Debug, Default)]
+pub struct MapMouseState {
+    pub active: bool,
+    lmb: Option<MapBtnHeld>,
+    mmb: Option<MapBtnHeld>,
+    swallow_lmb: bool,
+    swallow_mmb: bool,
+    swallow_rmb: bool,
+    drag_step: Option<MapDragStep>,
+    pending_wheel_delta: i32,
+    pulses: Vec<MapPulse>,
+}
+
+impl MapMouseState {
+    pub fn sync_active(&mut self, map_live: bool, held_btns_mask: u8) {
+        if map_live == self.active {
+            return;
+        }
+        self.active = map_live;
+        self.lmb = None;
+        self.mmb = None;
+        self.drag_step = None;
+        self.pending_wheel_delta = 0;
+        self.pulses.clear();
+        if map_live {
+            // Any mouse button already held as the map opens must be released before clicking.
+            self.swallow_lmb = (held_btns_mask & MOUSE_BTN_LEFT) != 0;
+            self.swallow_rmb = (held_btns_mask & MOUSE_BTN_RIGHT) != 0;
+            self.swallow_mmb = (held_btns_mask & MOUSE_BTN_MIDDLE) != 0;
+        } else {
+            self.swallow_lmb = false;
+            self.swallow_rmb = false;
+            self.swallow_mmb = false;
+        }
+    }
+
+    pub fn on_focus_lost(&mut self) {
+        self.lmb = None;
+        self.mmb = None;
+        self.swallow_lmb = false;
+        self.swallow_mmb = false;
+        self.swallow_rmb = false;
+        self.drag_step = None;
+        self.pending_wheel_delta = 0;
+        self.pulses.clear();
+    }
+
+    pub fn on_btn_down(&mut self, btn: MapMouseBtn, norm: [f32; 2]) {
+        if !self.active {
+            return;
+        }
+        let held = Some(MapBtnHeld {
+            last_norm: norm,
+            acc_dx: 0,
+            acc_dy: 0,
+            dragged: false,
+        });
+        match btn {
+            MapMouseBtn::Left => {
+                if !self.swallow_lmb {
+                    self.lmb = held;
+                }
+            }
+            MapMouseBtn::Middle => {
+                if !self.swallow_mmb {
+                    self.mmb = held;
+                }
+            }
+            MapMouseBtn::Right => {}
+        }
+    }
+
+    pub fn on_rmb_press(&mut self, now_us: u64) {
+        if self.active && !self.swallow_rmb {
+            self.push_pulse(MapPulseKind::Cancel, now_us);
+        }
+    }
+
+    pub fn on_move(&mut self, dx: i32, dy: i32, cur_norm: [f32; 2]) {
+        if !self.active || (dx == 0 && dy == 0) {
+            return;
+        }
+        let mut emitted: Option<(i32, i32, [f32; 2])> = None;
+        for slot in [self.lmb.as_mut(), self.mmb.as_mut()].into_iter().flatten() {
+            slot.acc_dx = slot.acc_dx.saturating_add(dx);
+            slot.acc_dy = slot.acc_dy.saturating_add(dy);
+            let step = if slot.dragged {
+                Some((dx, dy, slot.last_norm))
+            } else {
+                let d2 = slot.acc_dx.saturating_mul(slot.acc_dx)
+                    .saturating_add(slot.acc_dy.saturating_mul(slot.acc_dy));
+                if d2 >= MAP_DRAG_THRESHOLD_SQ {
+                    slot.dragged = true;
+                    Some((slot.acc_dx, slot.acc_dy, slot.last_norm))
+                } else {
+                    None
+                }
+            };
+            if slot.dragged {
+                slot.last_norm = cur_norm;
+            }
+            if emitted.is_none() {
+                emitted = step;
+            }
+        }
+        if let Some((sdx, sdy, prev_norm)) = emitted {
+            match self.drag_step.as_mut() {
+                Some(existing) => {
+                    existing.cur_norm = cur_norm;
+                    existing.dx_px = existing.dx_px.saturating_add(sdx);
+                    existing.dy_px = existing.dy_px.saturating_add(sdy);
+                }
+                None => {
+                    self.drag_step = Some(MapDragStep {
+                        prev_norm,
+                        cur_norm,
+                        dx_px: sdx,
+                        dy_px: sdy,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn on_btn_up(&mut self, btn: MapMouseBtn, now_us: u64) {
+        match btn {
+            MapMouseBtn::Left => {
+                self.swallow_lmb = false;
+                if let Some(held) = self.lmb.take() {
+                    if self.active && !held.dragged {
+                        self.push_pulse(MapPulseKind::Accept, now_us);
+                    }
+                }
+            }
+            MapMouseBtn::Middle => {
+                self.swallow_mmb = false;
+                if let Some(held) = self.mmb.take() {
+                    if self.active && !held.dragged {
+                        self.push_pulse(MapPulseKind::Poi, now_us);
+                    }
+                }
+            }
+            MapMouseBtn::Right => {
+                self.swallow_rmb = false;
+            }
+        }
+    }
+
+    pub fn push_pulse(&mut self, kind: MapPulseKind, now_us: u64) {
+        self.pulses.retain(|p| p.kind != kind);
+        self.pulses.push(MapPulse {
+            kind,
+            start_us: now_us,
+            polls: 0,
+        });
+    }
+
+    pub fn queue_wheel(&mut self, delta: i32) {
+        if self.active && delta != 0 {
+            self.pending_wheel_delta = self.pending_wheel_delta.saturating_add(delta);
+        }
+    }
+
+    pub fn take_cam_inputs(&mut self) -> (Option<MapDragStep>, i32) {
+        let drag = self.drag_step.take();
+        let wheel = self.pending_wheel_delta;
+        self.pending_wheel_delta = 0;
+        (drag, wheel)
+    }
+
+    pub fn poll_pulses(&mut self, now_us: u64) -> MapPulseOutputs {
+        let mut out = MapPulseOutputs::default();
+        if !self.active {
+            self.pulses.clear();
+            return out;
+        }
+        self.pulses.retain(|p| {
+            let age = now_us.saturating_sub(p.start_us);
+            age < MAP_PULSE_MAX_US && (age < MAP_PULSE_MIN_US || p.polls < MAP_PULSE_MIN_POLLS)
+        });
+        for p in &mut self.pulses {
+            p.polls = p.polls.saturating_add(1);
+            match p.kind {
+                MapPulseKind::Accept => out.accept = true,
+                MapPulseKind::Cancel => out.cancel = true,
+                MapPulseKind::Poi => out.poi = true,
+                MapPulseKind::TabPrev => out.tab_prev = true,
+                MapPulseKind::TabNext => out.tab_next = true,
+            }
+        }
+        out
+    }
+}
+
+/// Pure, unit-testable Pause / Settings / Menu mouse wheel stepper (inserts a 1-tick release gap
+/// between consecutive detents so RAGE `fwui` moves exactly 1 row per notch) & RMB Back edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuWheelDir {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MenuMouseOutputs {
+    pub wheel_dir: Option<MenuWheelDir>,
+    pub rmb_back: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct MenuMouseState {
+    in_menu: bool,
+    rmb_prev_down: bool,
+    rmb_swallow: bool,
+    rmb_pulse_ticks: u8,
+    pending_up: u32,
+    pending_down: u32,
+    wheel_gap_tick: bool,
+}
+
+impl MenuMouseState {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn step(
+        &mut self,
+        menu_active: bool,
+        wheel_up: bool,
+        wheel_down: bool,
+        rmb_down: bool,
+        rmb_in_client: bool,
+    ) -> MenuMouseOutputs {
+        if !menu_active {
+            self.in_menu = false;
+            self.rmb_prev_down = rmb_down;
+            self.rmb_swallow = false;
+            self.rmb_pulse_ticks = 0;
+            self.pending_up = 0;
+            self.pending_down = 0;
+            self.wheel_gap_tick = false;
+            return MenuMouseOutputs::default();
+        }
+        if !self.in_menu {
+            self.in_menu = true;
+            // Entering a menu while RMB was already held (e.g. aiming in 3D) must not auto-back.
+            self.rmb_swallow = rmb_down;
+            self.rmb_prev_down = rmb_down;
+            self.rmb_pulse_ticks = 0;
+            self.pending_up = 0;
+            self.pending_down = 0;
+            self.wheel_gap_tick = false;
+        }
+
+        if wheel_up {
+            self.pending_up = self.pending_up.saturating_add(1).min(6);
+            self.pending_down = 0;
+        } else if wheel_down {
+            self.pending_down = self.pending_down.saturating_add(1).min(6);
+            self.pending_up = 0;
+        }
+
+        let wheel_dir = if self.wheel_gap_tick {
+            self.wheel_gap_tick = false;
+            None
+        } else if self.pending_up > 0 {
+            self.pending_up -= 1;
+            self.wheel_gap_tick = true;
+            Some(MenuWheelDir::Up)
+        } else if self.pending_down > 0 {
+            self.pending_down -= 1;
+            self.wheel_gap_tick = true;
+            Some(MenuWheelDir::Down)
+        } else {
+            None
+        };
+
+        if !rmb_down {
+            self.rmb_swallow = false;
+        }
+        if rmb_down && !self.rmb_prev_down && !self.rmb_swallow && rmb_in_client {
+            self.rmb_pulse_ticks = 2;
+        }
+        self.rmb_prev_down = rmb_down;
+
+        let rmb_back = if self.rmb_pulse_ticks > 0 {
+            self.rmb_pulse_ticks -= 1;
+            true
+        } else {
+            false
+        };
+
+        MenuMouseOutputs {
+            wheel_dir,
+            rmb_back,
+        }
+    }
+}
+
+static MAP_MOUSE: OnceLock<Mutex<MapMouseState>> = OnceLock::new();
+fn map_mouse() -> &'static Mutex<MapMouseState> {
+    MAP_MOUSE.get_or_init(|| Mutex::new(MapMouseState::default()))
+}
+
+static MENU_MOUSE: OnceLock<Mutex<MenuMouseState>> = OnceLock::new();
+fn menu_mouse() -> &'static Mutex<MenuMouseState> {
+    MENU_MOUSE.get_or_init(|| Mutex::new(MenuMouseState::default()))
+}
+
 fn reset_state_machines_on_focus_lost() {
     shared_key_logic().lock().reset_on_focus_lost();
     key_gesture_arbiter().lock().reset();
     cover_prompt_suppressor().lock().reset();
+    map_mouse().lock().on_focus_lost();
+    menu_mouse().lock().reset();
     let mut wr = wheel_radial().lock();
     wr.active = false;
     wr.x = 0.0;
@@ -3038,6 +3633,10 @@ struct KbmDiagState {
     veh_ramp_samples: u32,
     map_cursor_writes: u64,
     map_drag_pans: u64,
+    map_wheel_zooms: u64,
+    map_wp_pulses: u64,
+    menu_wheel_steps: u64,
+    menu_rmb_backs: u64,
     kb_action_writes: u64,
     input_event_dispatches: u64,
     per_action_events: BTreeMap<u32, u64>,
@@ -3083,6 +3682,10 @@ impl KbmDiagState {
             veh_ramp_samples: 0,
             map_cursor_writes: 0,
             map_drag_pans: 0,
+            map_wheel_zooms: 0,
+            map_wp_pulses: 0,
+            menu_wheel_steps: 0,
+            menu_rmb_backs: 0,
             kb_action_writes: 0,
             input_event_dispatches: 0,
             per_action_events: BTreeMap::new(),
@@ -3223,7 +3826,7 @@ pub(crate) fn flush_diag_on_exit(reason_code: u32) {
         .map(|(id, c)| format!("{id}:{c}"))
         .collect();
     pc_log!(
-        "[KBM_DIAG_SUMMARY] reason={reason_code} reg={} hwnd={:#x} raw_kb={} raw_mouse={} raw_buf_drain={} raw_hz={:.1} eval_ticks={} cam_ticks={} look=(w:{},a:{},d:{}) kb_writes={} ev_disp={} pad_wins={} blocked_ctx={} blocked_dis={} mouse_applied_ticks={} sum_dx={} sum_dy={} sum_dyaw_deg={:.2} sum_dpitch_deg={:.2} discard_cnt={} discard_d=({},{}) focus_loss={}({}) unplug={}({}) cap=(in:{},out:{},cur:{},last:{}) key_to_act_ms=(n:{},min:{:.2},avg:{:.2},max:{:.2}) cam_scale=({:.2},{:.2}) map=(cur:{},pan:{}) icons=(pc:{},xbox:{},sym:{},sw:{},dev:{:?},mode:{}) veh_ac=({}) cats=(aim:{},atk:{},rld:{},wsw:{},whl:{},mel:{},veh:{},air:{},boat:{},skip:{},ent:{},pku:{},ctx:{},cov:{},dck:{},phn:{},map:{}) keys=[{}] first_actions=[{}]",
+        "[KBM_DIAG_SUMMARY] reason={reason_code} reg={} hwnd={:#x} raw_kb={} raw_mouse={} raw_buf_drain={} raw_hz={:.1} eval_ticks={} cam_ticks={} look=(w:{},a:{},d:{}) kb_writes={} ev_disp={} pad_wins={} blocked_ctx={} blocked_dis={} mouse_applied_ticks={} sum_dx={} sum_dy={} sum_dyaw_deg={:.2} sum_dpitch_deg={:.2} discard_cnt={} discard_d=({},{}) focus_loss={}({}) unplug={}({}) cap=(in:{},out:{},cur:{},last:{}) key_to_act_ms=(n:{},min:{:.2},avg:{:.2},max:{:.2}) cam_scale=({:.2},{:.2}) map=(cur:{},pan:{},zoom:{},wp:{}) menu=(whl:{},rmb:{}) icons=(pc:{},xbox:{},sym:{},sw:{},dev:{:?},mode:{}) veh_ac=({}) cats=(aim:{},atk:{},rld:{},wsw:{},whl:{},mel:{},veh:{},air:{},boat:{},skip:{},ent:{},pku:{},ctx:{},cov:{},dck:{},phn:{},map:{}) keys=[{}] first_actions=[{}]",
         RAW_INPUT_REGISTERED.load(Ordering::Relaxed),
         REGISTERED_HWND.load(Ordering::Relaxed),
         col.raw_kb_events,
@@ -3264,6 +3867,10 @@ pub(crate) fn flush_diag_on_exit(reason_code: u32) {
         d.last_cam_scale_xy.1,
         d.map_cursor_writes,
         d.map_drag_pans,
+        d.map_wheel_zooms,
+        d.map_wp_pulses,
+        d.menu_wheel_steps,
+        d.menu_rmb_backs,
         pc_ic,
         xb_ic,
         pc_sym,
@@ -3421,9 +4028,54 @@ unsafe fn is_ui_component_open(base: usize, mgr_rva: usize, comp_hash: u32) -> b
 }
 
 #[inline]
+unsafe fn is_map_handler_bound(base: usize, handler: usize) -> bool {
+    if base == 0 || !ptr_ok_user(handler) {
+        return false;
+    }
+    unsafe {
+        if (handler as *const usize).read_unaligned() != base + RVA_MAP_INPUT_HANDLER_VTBL {
+            return false;
+        }
+        if ((handler + 0x3c) as *const u8).read() == 0 {
+            return false;
+        }
+        ptr_ok_user(((handler + 0x48) as *const usize).read_unaligned())
+    }
+}
+
+#[inline]
+unsafe fn is_map_widget_visible(cam: usize) -> bool {
+    if !ptr_ok_user(cam) || (cam & 0x0f) != 0 {
+        return false;
+    }
+    unsafe {
+        let vtbl = (cam as *const usize).read_unaligned();
+        if !ptr_ok_user(vtbl) {
+            return false;
+        }
+        let flags = ((cam + 0x148) as *const u32).read_unaligned();
+        (flags & 0x400) == 0
+            && ((cam + 0x153) as *const u8).read() == 1
+            && ((cam + 0x155) as *const u8).read() == 1
+            && ptr_ok_user(((cam + 0x1c0) as *const usize).read_unaligned())
+    }
+}
+
+#[inline]
+unsafe fn is_live_map_canvas_active(base: usize) -> bool {
+    if !is_map_canvas_live_fast() {
+        return false;
+    }
+    let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire);
+    let cam = LIVE_MAP_CAM.load(Ordering::Acquire);
+    unsafe { is_map_handler_bound(base, handler) && is_map_widget_visible(cam) }
+}
+
+#[inline]
 unsafe fn is_map_menu_active(base: usize) -> bool {
     unsafe {
-        is_action_enabled(base, 517)
+        is_live_map_canvas_active(base)
+            || is_action_enabled(base, 517)
             || is_action_enabled(base, 518)
             || is_ui_component_visible(base, RVA_UI_HUD_MGR, HASH_UI_MAP)
     }
@@ -3705,21 +4357,33 @@ unsafe fn local_ped_has_ranged_weapon_obj(base: usize, ped_ptr: usize) -> bool {
     is_ranged_weapon_info(whash, wgroup)
 }
 
+/// Returns `Some((veh_type, is_submarine))` when the local ped is currently seated inside a
+/// `CVehicle`, where `veh_type = *(CVehicle + 0xfa)` (`0`=Car, `1/5/6`=Plane/Heli/Blimp,
+/// `8`=Pushbike, `9/10/11`=Boat/Watercraft — verified from RAGE tables `0x00bed7f0`/`0x00bed810`
+/// & bitmasks `0x62`/`0xe00`) and `is_submarine` comes from RAGE `0x04dd09f0(veh_entity_id)`.
 #[inline]
-unsafe fn is_local_ped_in_vehicle(base: usize, ped_ptr: usize) -> bool {
+unsafe fn local_ped_vehicle_info(base: usize, ped_ptr: usize) -> Option<(u8, bool)> {
     if ped_ptr == 0 {
-        return false;
+        return None;
     }
     let entity_id = unsafe { *((ped_ptr + 0x9c) as *const u32) };
     let get_comp: unsafe extern "C" fn(u32) -> *const u8 =
         unsafe { std::mem::transmute(base + RVA_GET_PED_VEH_COMP) };
     let comp = unsafe { get_comp(entity_id) };
     if comp.is_null() {
-        return false;
+        return None;
     }
     let flags = unsafe { *comp.add(0x10) };
     let veh_ptr = unsafe { *(comp.add(0x898) as *const usize) };
-    (flags & 0x20) != 0 && veh_ptr != 0
+    if (flags & 0x20) == 0 || veh_ptr == 0 {
+        return None;
+    }
+    let veh_type = unsafe { *((veh_ptr + 0xfa) as *const u8) };
+    let veh_entity_id = unsafe { *((veh_ptr + 0x9c) as *const u32) };
+    let is_sub_fn: unsafe extern "C" fn(u32) -> u8 =
+        unsafe { std::mem::transmute(base + RVA_IS_VEH_SUBMARINE) };
+    let is_sub = unsafe { is_sub_fn(veh_entity_id) } != 0;
+    Some((veh_type, is_sub))
 }
 
 #[cold]
@@ -5184,7 +5848,8 @@ pub unsafe extern "system" fn gta6_pc_kbm_eval_and_commit() {
     let faded_out = unsafe { is_screen_faded_out(base) };
     let scene_active = unsafe { is_scripted_scene_active(base) };
     let sys_ui = unsafe { is_system_ui_showing(base) };
-    let map_open = unsafe { is_map_menu_active(base) };
+    let map_canvas_live = unsafe { is_live_map_canvas_active(base) };
+    let map_open = map_canvas_live || unsafe { is_map_menu_active(base) };
     let phone_open = unsafe { is_phone_ui_active(base) };
     // Native Phase 3 Phone "Mod" app tile injection & Settings deep-link launch on the Main Update Thread
     // (1 relaxed atomic fast-path when phone is closed).
@@ -5196,7 +5861,8 @@ pub unsafe extern "system" fn gta6_pc_kbm_eval_and_commit() {
 
     let ped_ptr = unsafe { *((base + RVA_LOCAL_PLAYER_PED_PTR) as *const usize) };
     let inspect_open = unsafe { is_item_inspect_active(base, ped_ptr) };
-    let in_vehicle = unsafe { is_local_ped_in_vehicle(base, ped_ptr) };
+    let veh_info = unsafe { local_ped_vehicle_info(base, ped_ptr) };
+    let in_vehicle = veh_info.is_some();
     LAST_IN_VEHICLE.store(in_vehicle, Ordering::Relaxed);
     let aiming_rmb = (snap.mouse_btns & MOUSE_BTN_RIGHT) != 0;
     LAST_AIMING_RMB.store(aiming_rmb, Ordering::Relaxed);
@@ -5291,6 +5957,55 @@ pub unsafe extern "system" fn gta6_pc_kbm_eval_and_commit() {
         cutscene_active,
     });
     post_capture_sync_if_changed(cap_dec, diag_on);
+
+    // Update PUBG-style contextual right-side Keybind Guide HUD state from live RAGE contexts.
+    {
+        let hud_ui_blocked = pause_open
+            || settings_open
+            || map_open
+            || phone_open
+            || wheel_open
+            || cutscene_active
+            || scene_active
+            || faded_out
+            || sys_ui
+            || inspect_open
+            || cursor_ui_active;
+        let hud_inputs = if ped_ptr != 0 && cam_idle_ticks < 20 && look_ctx_active && !hud_ui_blocked
+        {
+            let (fly_ctx_active, sub_ctx_active, bike_ctx_active, boat_ctx_active) = match veh_info
+            {
+                Some((vt, is_sub)) => (
+                    matches!(vt, 1 | 5 | 6),
+                    is_sub,
+                    vt == 8,
+                    matches!(vt, 9 | 10 | 11),
+                ),
+                None => (false, false, false, false),
+            };
+            unsafe {
+                crate::pc_keybind_hud::HudContextInputs {
+                    in_3d_world: true,
+                    cam_active: true,
+                    look_ctx_active: true,
+                    ui_blocked: false,
+                    in_vehicle,
+                    aiming_rmb,
+                    fly_ctx_active,
+                    sub_ctx_active,
+                    bike_ctx_active,
+                    boat_ctx_active,
+                    parachute_ctx_active: !in_vehicle && is_action_enabled(base, 338),
+                    swim_ctx_active: !in_vehicle
+                        && (is_action_enabled(base, 724) || is_action_enabled(base, 105)),
+                    jump_ctx_active: !in_vehicle && is_action_enabled(base, 49),
+                }
+            }
+        } else {
+            crate::pc_keybind_hud::HudContextInputs::default()
+        };
+        crate::pc_keybind_hud::update_gameplay_context(hud_inputs);
+    }
 
     if diag_on {
         let ui_mask = (u32::from(pause_open) << 0)
@@ -5916,6 +6631,14 @@ pub unsafe extern "system" fn gta6_pc_kbm_eval_and_commit() {
             let Some((cond, phys_down)) = active_cond else {
                 continue;
             };
+            // On the live Big Map canvas, LMB/MMB click-vs-drag arbitration owns 517/526 so
+            // dragging the map never triggers an accidental waypoint or POI on button-down.
+            if map_canvas_live
+                && ((b.action_id == 517 && matches!(cond, InputCond::MouseBtn(MOUSE_BTN_LEFT)))
+                    || (b.action_id == 526 && matches!(cond, InputCond::MouseBtn(MOUSE_BTN_MIDDLE))))
+            {
+                continue;
+            }
             if !eval_ctx.allows(b.gate) {
                 if verbose_on && phys_down && unsafe { is_action_enabled(base, b.action_id) } {
                     let mut v = kbm_diag_v().lock();
@@ -6331,9 +7054,177 @@ pub unsafe extern "system" fn gta6_pc_kbm_eval_and_commit() {
             }
         }
 
+        // 5b. Native PC Big Map mouse click pulses (short LMB = Waypoint/Select A, short MMB = POI X,
+        //     RMB = Back B, X1/X2 = Prev/Next Tab LB/RB). Dragging LMB/MMB pans cleanly with zero click.
+        let map_pulses = {
+            let mut mm = map_mouse().lock();
+            mm.sync_active(map_canvas_live, snap.mouse_btns);
+            if !map_canvas_live {
+                MAP_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+            }
+            mm.poll_pulses(map_clock_us())
+        };
+        if map_canvas_live && !is_rebind_capturing() && !capture_guard {
+            if map_pulses.accept {
+                for &(aid, nm) in &[
+                    (517u32, "INPUT_MAP_MENU_ACCEPT"),
+                    (396, "INPUT_FRONTEND_ACCEPT"),
+                    (425, "INPUT_GAME_MENU_ACCEPT"),
+                    (384, "INPUT_FRONTEND_RDOWN"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+                if diag_on {
+                    kbm_diag().lock().map_wp_pulses += 1;
+                }
+            }
+            if map_pulses.cancel {
+                for &(aid, nm) in &[
+                    (518u32, "INPUT_MAP_MENU_CANCEL"),
+                    (397, "INPUT_FRONTEND_CANCEL"),
+                    (426, "INPUT_GAME_MENU_CANCEL"),
+                    (387, "INPUT_FRONTEND_RRIGHT"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+            }
+            if map_pulses.poi {
+                for &(aid, nm) in &[
+                    (526u32, "INPUT_MAP_POI"),
+                    (519, "INPUT_MAP_MENU_OPTION"),
+                    (398, "INPUT_FRONTEND_X"),
+                    (427, "INPUT_GAME_MENU_OPTION"),
+                    (386, "INPUT_FRONTEND_RLEFT"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+            }
+            if map_pulses.tab_prev {
+                for &(aid, nm) in &[
+                    (400u32, "INPUT_FRONTEND_LB"),
+                    (433, "INPUT_GAME_MENU_TAB_LEFT"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+            }
+            if map_pulses.tab_next {
+                for &(aid, nm) in &[
+                    (401u32, "INPUT_FRONTEND_RB"),
+                    (434, "INPUT_GAME_MENU_TAB_RIGHT"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 5c. Native PC Pause / Settings / Menu mouse wheel list scroll & RMB Back
+        //     (strictly outside Big Map, Phone, Weapon Wheel, Cutscenes, and Keybind Capture).
+        let menu_mouse_active = !map_canvas_live
+            && !phone_open
+            && !wheel_open
+            && !cutscene_active
+            && !is_rebind_capturing()
+            && !capture_guard
+            && (pause_open || settings_open || cursor_ui_active);
+        let menu_out = menu_mouse().lock().step(
+            menu_mouse_active,
+            snap.wheel_up,
+            snap.wheel_down,
+            (snap.mouse_btns & MOUSE_BTN_RIGHT) != 0,
+            LAST_RMB_IN_CLIENT.load(Ordering::Acquire),
+        );
+        if menu_mouse_active {
+            match menu_out.wheel_dir {
+                Some(MenuWheelDir::Up) => {
+                    for &(aid, nm) in &[
+                        (381u32, "INPUT_FRONTEND_UP"),
+                        (414, "INPUT_FRONTEND_NAV_UP"),
+                        (429, "INPUT_GAME_MENU_UP"),
+                        (805, "INPUT_GAME_MENU_UP_ALT"),
+                    ] {
+                        unsafe {
+                            apply_native_kbm_action(
+                                base, aid, nm, 1.0, "mouse", tick_byte, read_flag,
+                                snap.last_edge_qpc, diag_on,
+                            );
+                        }
+                    }
+                    if diag_on {
+                        kbm_diag().lock().menu_wheel_steps += 1;
+                    }
+                }
+                Some(MenuWheelDir::Down) => {
+                    for &(aid, nm) in &[
+                        (380u32, "INPUT_FRONTEND_DOWN"),
+                        (415, "INPUT_FRONTEND_NAV_DOWN"),
+                        (430, "INPUT_GAME_MENU_DOWN"),
+                        (806, "INPUT_GAME_MENU_DOWN_ALT"),
+                    ] {
+                        unsafe {
+                            apply_native_kbm_action(
+                                base, aid, nm, 1.0, "mouse", tick_byte, read_flag,
+                                snap.last_edge_qpc, diag_on,
+                            );
+                        }
+                    }
+                    if diag_on {
+                        kbm_diag().lock().menu_wheel_steps += 1;
+                    }
+                }
+                None => {}
+            }
+            if menu_out.rmb_back {
+                for &(aid, nm) in &[
+                    (397u32, "INPUT_FRONTEND_CANCEL"),
+                    (426, "INPUT_GAME_MENU_CANCEL"),
+                    (387, "INPUT_FRONTEND_RRIGHT"),
+                    (671, "INPUT_WARNING_CANCEL"),
+                ] {
+                    unsafe {
+                        apply_native_kbm_action(
+                            base, aid, nm, 1.0, "mouse", tick_byte, read_flag, snap.last_edge_qpc,
+                            diag_on,
+                        );
+                    }
+                }
+                if diag_on {
+                    kbm_diag().lock().menu_rmb_backs += 1;
+                }
+            }
+        }
+
         // 6. All live axis bindings (using progressive ramp values when ramp_channel is Some,
         // and generic Raw Input mouse-delta -> analog normalization when mouse_axis != None)
         for ax in &cfg.axes {
+            // Cursor-pivot wheel zoom on the live Big Map owns wheel zooming without double-zooming 422.
+            if map_canvas_live && ax.action_id == 422 {
+                continue;
+            }
             let (val, src) = if let Some(ch) = ax.ramp_channel {
                 if !eval_ctx.allows(ax.gate) {
                     (0.0, "keyboard")
@@ -7282,9 +8173,144 @@ pub unsafe extern "system" fn gta6_pc_kbm_lockpick_update_hud(this_ptr: *mut u8)
     unsafe { orig(this_ptr) };
 }
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+struct AlignedVec4([f32; 4]);
+
+/// Pure heading-rotated fallback world pan delta from client pixel drag when `MapScreenNormToWorld`
+/// raycast cannot intersect the map Z-plane.
+pub fn map_drag_world_delta_fallback(
+    dx_px: i32,
+    dy_px: i32,
+    heading_deg: f32,
+    zoom: f32,
+) -> [f32; 2] {
+    if dx_px == 0 && dy_px == 0 {
+        return [0.0, 0.0];
+    }
+    let u = -(dx_px as f32);
+    let v = dy_px as f32;
+    let safe_zoom = if zoom.is_finite() && zoom > 0.05 { zoom } else { 1.0 };
+    let scale = DEFAULT_MAP_DRAG_SENS / safe_zoom;
+    let rad = if heading_deg.is_finite() {
+        heading_deg.to_radians()
+    } else {
+        0.0
+    };
+    let (sin_h, cos_h) = rad.sin_cos();
+    [(u * cos_h + v * sin_h) * scale, (v * cos_h - u * sin_h) * scale]
+}
+
+fn clamp_map_ray_pair(prev_norm: [f32; 2], cur_norm: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let in_safe = |p: [f32; 2]| (0.02..=0.98).contains(&p[0]) && (0.12..=0.98).contains(&p[1]);
+    if in_safe(prev_norm) && in_safe(cur_norm) {
+        return (prev_norm, cur_norm);
+    }
+    let dnx = (cur_norm[0] - prev_norm[0]).clamp(-0.8, 0.8);
+    let dny = (cur_norm[1] - prev_norm[1]).clamp(-0.7, 0.7);
+    (
+        [0.5 - 0.5 * dnx, 0.5 - 0.5 * dny],
+        [0.5 + 0.5 * dnx, 0.5 + 0.5 * dny],
+    )
+}
+
+unsafe fn raycast_map_drag_delta(
+    base: usize,
+    cam: *mut u8,
+    prev_norm: [f32; 2],
+    cur_norm: [f32; 2],
+) -> Option<[f32; 2]> {
+    if prev_norm == cur_norm
+        || !prev_norm
+            .iter()
+            .chain(cur_norm.iter())
+            .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    unsafe {
+        let vp_ctx = ((cam.add(0x1c0)) as *const usize).read_unaligned();
+        if !ptr_ok_user(vp_ctx) {
+            return None;
+        }
+        let z_plane = ((cam.add(0x308)) as *const f32).read_unaligned();
+        if !z_plane.is_finite() {
+            return None;
+        }
+        type FnNormToWorld = unsafe extern "C" fn(usize, *const [f32; 4], f32, *mut [f32; 4]) -> u8;
+        let to_world: FnNormToWorld = std::mem::transmute(base + RVA_MAP_SCREEN_NORM_TO_WORLD);
+        let (safe_prev, safe_cur) = clamp_map_ray_pair(prev_norm, cur_norm);
+        let a = AlignedVec4([safe_prev[0], safe_prev[1], 0.0, 0.0]);
+        let b = AlignedVec4([safe_cur[0], safe_cur[1], 0.0, 0.0]);
+        let mut wa = AlignedVec4([f32::NAN; 4]);
+        let mut wb = AlignedVec4([f32::NAN; 4]);
+        if to_world(vp_ctx, &a.0, z_plane, &mut wa.0) == 0
+            || to_world(vp_ctx, &b.0, z_plane, &mut wb.0) == 0
+        {
+            return None;
+        }
+        let dx = wa.0[0] - wb.0[0];
+        let dy = wa.0[1] - wb.0[1];
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) || dx.hypot(dy) > 8_000.0
+        {
+            return None;
+        }
+        Some([dx, dy])
+    }
+}
+
+unsafe fn ensure_map_cursor_ready(base: usize, handler: usize) {
+    unsafe {
+        if ((handler + 0x159) as *const u8).read() == 0 {
+            type FnInitCursor = unsafe extern "C" fn(usize);
+            type FnSetCursorActive = unsafe extern "C" fn(usize, u8);
+            let init_cursor: FnInitCursor = std::mem::transmute(base + RVA_MAP_INIT_CURSOR);
+            let set_active: FnSetCursorActive =
+                std::mem::transmute(base + RVA_MAP_SET_CURSOR_ACTIVE);
+            init_cursor(handler);
+            set_active(handler, 1);
+        }
+    }
+}
+
+unsafe fn cancel_map_pan_lerp(cam: *mut u8) {
+    unsafe {
+        if ((cam.add(0x350)) as *const u32).read_unaligned() != 0 {
+            ((cam.add(0x350)) as *mut u32).write_unaligned(0);
+            ((cam.add(0x478)) as *mut u32).write_unaligned(0);
+        }
+    }
+}
+
+unsafe fn notify_map_panned(base: usize, handler: usize) {
+    unsafe {
+        let map_mgr = ((base + RVA_MAP_MGR) as *const usize).read_unaligned();
+        if ptr_ok_user(map_mgr) {
+            type FnResetIdle = unsafe extern "C" fn(usize);
+            let reset_idle: FnResetIdle = std::mem::transmute(base + RVA_MAP_MGR_RESET_IDLE);
+            reset_idle(map_mgr);
+        }
+        type FnMarkPanned = unsafe extern "C" fn(usize, u8);
+        let mark_panned: FnMarkPanned = std::mem::transmute(base + RVA_MAP_MARK_PANNED);
+        mark_panned(handler, 1);
+    }
+}
+
+unsafe fn after_map_pan_or_zoom(base: usize, cam: *mut u8, handler: usize) {
+    unsafe {
+        cam.add(0x48b).write(2);
+        type FnOnDragPost = unsafe extern "C" fn(*mut u8);
+        let on_drag_post: FnOnDragPost = std::mem::transmute(base + RVA_MAP_ON_DRAG_POST);
+        on_drag_post(cam);
+        notify_map_panned(base, handler);
+    }
+}
+
 /// Replaces `0x02322ec3` (`call 0x02324020` in `MapInputHandler::Update`).
-/// Returns native `MapCam*` and applies PC mouse drag-pan (`MapAddTargetDelta` `0x022daac0`)
-/// when LMB or MMB is dragged on the Big Map.
+/// Runs on RAGE's map thread BEFORE blip hover/waypoint state queries:
+/// - Places & activates the native map cursor at the Win32 mouse position (preventing blip snap),
+/// - Applies 1:1 raycast LMB/MMB drag-panning (`MapScreenNormToWorld` + `MapAddTargetDelta`),
+/// - Applies smooth cursor-pivot wheel zoom (`MapZoomStepPivot`) and interior zoom-out exit.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn gta6_pc_kbm_map_get_cam(map_mgr_30: *mut u8) -> *mut u8 {
     let base = exe_base();
@@ -7294,53 +8320,160 @@ pub unsafe extern "system" fn gta6_pc_kbm_map_get_cam(map_mgr_30: *mut u8) -> *m
     type FnGetCam = unsafe extern "system" fn(*mut u8) -> *mut u8;
     let orig: FnGetCam = unsafe { std::mem::transmute(base + RVA_MAP_GET_CAM_ORIG) };
     let cam = unsafe { orig(map_mgr_30) };
-    if cam.is_null() || is_settings_open() || last_input_device() != ActiveInputDevice::Kbm {
+    if !unsafe { is_map_widget_visible(cam as usize) } {
+        let _ = map_mouse().lock().take_cam_inputs();
+        let _ = collector().lock().take_map_drag_delta();
         return cam;
     }
-    let (dx, dy) = collector().lock().take_map_drag_delta();
-    if dx.abs() + dy.abs() > 0 {
-        let zoom_scale = unsafe { *(cam.add(0x314) as *const f32) };
-        let scale = if zoom_scale.is_finite() && zoom_scale > 0.01 {
-            zoom_scale * 0.0025
-        } else {
-            1.5
-        };
-        #[repr(C, align(16))]
-        struct Vec4([f32; 4]);
-        let delta = Vec4([-(dx as f32) * scale, (dy as f32) * scale, 0.0, 0.0]);
-        type FnPan = unsafe extern "C" fn(*mut u8, *const Vec4);
-        let add_delta: FnPan = unsafe { std::mem::transmute(base + RVA_MAP_ADD_TARGET_DELTA) };
-        unsafe { add_delta(cam, &delta) };
-        if kbm_diag_enabled() {
-            kbm_diag().lock().map_drag_pans += 1;
+    LIVE_MAP_CAM.store(cam as usize, Ordering::Release);
+    LAST_MAP_UPDATE_QPC.store(query_qpc(), Ordering::Release);
+
+    if is_settings_open() || last_input_device() != ActiveInputDevice::Kbm {
+        let _ = map_mouse().lock().take_cam_inputs();
+        let _ = collector().lock().take_map_drag_delta();
+        return cam;
+    }
+
+    let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire);
+    let handler_ok = unsafe {
+        is_map_handler_bound(base, handler)
+            && ((handler + 0x30) as *const usize).read_unaligned() == map_mgr_30 as usize
+    };
+    if !handler_ok {
+        return cam;
+    }
+    // Wait until the opening camera animation settles before consuming queued mouse drag/zoom.
+    if unsafe { ((cam.add(0x450)) as *const u32).read_unaligned() } != 0 {
+        return cam;
+    }
+
+    let (drag_step, wheel_delta) = map_mouse().lock().take_cam_inputs();
+    let _ = collector().lock().take_map_drag_delta();
+    let mouse_cursor = MAP_CURSOR_ACTIVE.load(Ordering::Relaxed);
+    if !mouse_cursor && drag_step.is_none() && wheel_delta == 0 {
+        return cam;
+    }
+
+    unsafe {
+        if mouse_cursor {
+            ensure_map_cursor_ready(base, handler);
+            // Prevent magnetic blip/player pull so cursor & waypoint land exactly under the mouse.
+            cam.add(0x48b).write(2);
+            let norm = map_cursor_norm();
+            type FnSetCur = unsafe extern "system" fn(usize, *const [f32; 2]);
+            type FnSetActive = unsafe extern "C" fn(usize, u8);
+            let set_norm: FnSetCur = std::mem::transmute(base + RVA_MAP_SET_CURSOR_ORIG);
+            let set_active: FnSetActive = std::mem::transmute(base + RVA_MAP_SET_CURSOR_ACTIVE);
+            set_norm(handler, &norm);
+            set_active(handler, 1);
+            if kbm_diag_enabled() {
+                kbm_diag().lock().map_cursor_writes += 1;
+            }
+        }
+
+        if let Some(drag) = drag_step {
+            ensure_map_cursor_ready(base, handler);
+            cancel_map_pan_lerp(cam);
+            let world = raycast_map_drag_delta(base, cam, drag.prev_norm, drag.cur_norm)
+                .unwrap_or_else(|| {
+                    let heading = ((cam.add(0x238)) as *const f32).read_unaligned();
+                    let zoom = ((cam.add(0x314)) as *const f32).read_unaligned();
+                    map_drag_world_delta_fallback(drag.dx_px, drag.dy_px, heading, zoom)
+                });
+            if world[0].is_finite()
+                && world[1].is_finite()
+                && (world[0] != 0.0 || world[1] != 0.0)
+            {
+                let delta = AlignedVec4([world[0], world[1], 0.0, 0.0]);
+                type FnPan = unsafe extern "C" fn(*mut u8, *const [f32; 4]) -> u8;
+                let add_delta: FnPan = std::mem::transmute(base + RVA_MAP_ADD_TARGET_DELTA);
+                let _ = add_delta(cam, &delta.0);
+                after_map_pan_or_zoom(base, cam, handler);
+                if kbm_diag_enabled() {
+                    kbm_diag().lock().map_drag_pans += 1;
+                }
+            }
+        }
+
+        if wheel_delta != 0 {
+            ensure_map_cursor_ready(base, handler);
+            cancel_map_pan_lerp(cam);
+            let in_interior = cam.add(0x3cc).read() != 0;
+            if in_interior {
+                if wheel_delta < 0 {
+                    let map_mgr = ((base + RVA_MAP_MGR) as *const usize).read_unaligned();
+                    let locked =
+                        ptr_ok_user(map_mgr) && ((map_mgr + 0x486) as *const u8).read() != 0;
+                    if !locked {
+                        type FnSetInterior = unsafe extern "C" fn(*mut u8, u8, u8);
+                        type FnSetActive = unsafe extern "C" fn(usize, u8);
+                        let set_interior: FnSetInterior =
+                            std::mem::transmute(base + RVA_MAP_SET_INTERIOR_MODE);
+                        let set_active: FnSetActive =
+                            std::mem::transmute(base + RVA_MAP_SET_CURSOR_ACTIVE);
+                        set_interior(cam, 0, 1);
+                        set_active(handler, 1);
+                        notify_map_panned(base, handler);
+                        if kbm_diag_enabled() {
+                            kbm_diag().lock().map_wheel_zooms += 1;
+                        }
+                    }
+                }
+            } else {
+                let steps = (wheel_delta as f32 / 120.0).clamp(-12.0, 12.0);
+                let factor = 1.24_f32.powf(steps);
+                if factor.is_finite() && factor > 0.0 {
+                    let [nx, ny] = map_cursor_norm();
+                    let pivot = AlignedVec4([nx, ny, 0.0, 0.0]);
+                    type FnZoomPivot = unsafe extern "C" fn(*mut u8, f32, *const [f32; 4]) -> u8;
+                    let zoom_step: FnZoomPivot =
+                        std::mem::transmute(base + RVA_MAP_ZOOM_STEP_PIVOT);
+                    let _ = zoom_step(cam, factor, &pivot.0);
+                    after_map_pan_or_zoom(base, cam, handler);
+                    if kbm_diag_enabled() {
+                        kbm_diag().lock().map_wheel_zooms += 1;
+                    }
+                }
+            }
         }
     }
     cam
 }
 
 /// Replaces `0x02323392` (`call 0x023246d0` `MapSetCursorNorm` in `MapInputHandler::Update`).
-/// Feeds normalized Win32 client mouse coordinates `(0.0..1.0, 0.0..1.0)` when KBM is active.
+/// Captures the live `MapInputHandler*` and keeps the map cursor pinned to the Win32 mouse
+/// instead of letting RAGE snap it back to screen center `(0.5, 0.5)`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn gta6_pc_kbm_map_set_cursor(map_handler: *mut u8, norm_xy: *mut f32) {
     let base = exe_base();
     if base == 0 {
         return;
     }
-    if !norm_xy.is_null() && !is_settings_open() && last_input_device() == ActiveInputDevice::Kbm {
-        let cx = CLIENT_CURSOR_X.load(Ordering::Relaxed);
-        let cy = CLIENT_CURSOR_Y.load(Ordering::Relaxed);
-        let cw = CLIENT_W.load(Ordering::Relaxed).max(1);
-        let ch = CLIENT_H.load(Ordering::Relaxed).max(1);
-        if cx >= 0 && cy >= 0 {
-            let nx = (cx as f32 / cw as f32).clamp(0.0, 1.0);
-            let ny = (cy as f32 / ch as f32).clamp(0.0, 1.0);
-            unsafe {
-                *norm_xy = nx;
-                *norm_xy.add(1) = ny;
+    let handler_addr = map_handler as usize;
+    if unsafe { is_map_handler_bound(base, handler_addr) } {
+        LIVE_MAP_HANDLER.store(handler_addr, Ordering::Release);
+        LAST_MAP_UPDATE_QPC.store(query_qpc(), Ordering::Release);
+    }
+    if !norm_xy.is_null()
+        && !is_settings_open()
+        && last_input_device() == ActiveInputDevice::Kbm
+        && MAP_CURSOR_ACTIVE.load(Ordering::Relaxed)
+    {
+        let [nx, ny] = map_cursor_norm();
+        unsafe {
+            *norm_xy = nx;
+            *norm_xy.add(1) = ny;
+            if is_map_handler_bound(base, handler_addr)
+                && ((handler_addr + 0x159) as *const u8).read() == 0
+            {
+                type FnSetActive = unsafe extern "C" fn(usize, u8);
+                let set_active: FnSetActive =
+                    std::mem::transmute(base + RVA_MAP_SET_CURSOR_ACTIVE);
+                set_active(handler_addr, 1);
             }
-            if kbm_diag_enabled() {
-                kbm_diag().lock().map_cursor_writes += 1;
-            }
+        }
+        if kbm_diag_enabled() {
+            kbm_diag().lock().map_cursor_writes += 1;
         }
     }
     type FnSetCur = unsafe extern "system" fn(*mut u8, *mut f32);
@@ -8049,8 +9182,10 @@ fn maybe_tick_kbm_test_script() {
                         step.fired_once = true;
                         let cw = CLIENT_W.load(Ordering::Relaxed).max(1);
                         let ch = CLIENT_H.load(Ordering::Relaxed).max(1);
-                        CLIENT_CURSOR_X.store((*nx * cw as f32).round() as i32, Ordering::Relaxed);
-                        CLIENT_CURSOR_Y.store((*ny * ch as f32).round() as i32, Ordering::Relaxed);
+                        let px = (*nx * cw as f32).round() as i32;
+                        let py = (*ny * ch as f32).round() as i32;
+                        let _ = store_client_cursor(px, py, cw, ch);
+                        MAP_CURSOR_ACTIVE.store(true, Ordering::Relaxed);
                         note_kbm_activity("script_mapcur");
                     }
                 }
@@ -10298,5 +11433,94 @@ mod tests {
         assert_eq!(dec_ime.key, b'W' as u16);
         assert!(col.kb_held[b'W' as usize]);
         assert!(col.push_wnd_key_message(WM_KEYDOWN, 0xE5, 0, 410, None).is_none());
+    }
+
+    #[test]
+    fn test_map_mouse_short_click_vs_drag_pan_poi_cancel_and_zoom() {
+        let mut mm = MapMouseState::default();
+        // Enter map while LMB is NOT held
+        mm.sync_active(true, 0);
+
+        // 1. Short LMB click with <= 4 px jitter must NOT drag and MUST emit Waypoint Accept pulse
+        mm.on_btn_down(MapMouseBtn::Left, [0.60, 0.40]);
+        mm.on_move(2, 2, [0.601, 0.401]);
+        assert!(mm.take_cam_inputs().0.is_none());
+        mm.on_btn_up(MapMouseBtn::Left, 100_000);
+        let p1 = mm.poll_pulses(110_000);
+        assert!(p1.accept && !p1.cancel && !p1.poi);
+        let p2 = mm.poll_pulses(150_000);
+        assert!(p2.accept, "pulse stays high for at least 2 polls / 65ms");
+        let p3 = mm.poll_pulses(300_000);
+        assert!(!p3.accept, "pulse expires cleanly after max duration");
+
+        // 2. LMB drag >= 5 px emits drag pan step and MUST NOT emit Waypoint on release
+        mm.on_btn_down(MapMouseBtn::Left, [0.50, 0.50]);
+        mm.on_move(3, 0, [0.502, 0.50]);
+        assert!(mm.take_cam_inputs().0.is_none());
+        mm.on_move(4, 0, [0.51, 0.50]);
+        let (drag, _) = mm.take_cam_inputs();
+        let d = drag.expect("drag step emitted once threshold crossed");
+        assert_eq!((d.dx_px, d.dy_px), (7, 0));
+        assert_eq!(d.prev_norm, [0.50, 0.50]);
+        assert_eq!(d.cur_norm, [0.51, 0.50]);
+        mm.on_btn_up(MapMouseBtn::Left, 400_000);
+        assert!(!mm.poll_pulses(405_000).accept, "drag release must NOT place waypoint");
+
+        // 3. Short MMB click emits POI; RMB press emits Cancel; wheel accumulates cleanly
+        mm.on_btn_down(MapMouseBtn::Middle, [0.40, 0.40]);
+        mm.on_btn_up(MapMouseBtn::Middle, 500_000);
+        assert!(mm.poll_pulses(505_000).poi);
+        mm.on_rmb_press(600_000);
+        assert!(mm.poll_pulses(605_000).cancel);
+        mm.queue_wheel(120);
+        mm.queue_wheel(120);
+        assert_eq!(mm.take_cam_inputs().1, 240);
+
+        // 4. Button held while opening map is swallowed until released
+        mm.sync_active(false, 0);
+        mm.sync_active(true, MOUSE_BTN_LEFT | MOUSE_BTN_RIGHT);
+        mm.on_rmb_press(700_000);
+        assert!(!mm.poll_pulses(705_000).cancel);
+        mm.on_btn_up(MapMouseBtn::Right, 710_000);
+        mm.on_rmb_press(720_000);
+        assert!(mm.poll_pulses(725_000).cancel);
+    }
+
+    #[test]
+    fn test_map_drag_world_delta_fallback_heading_rotation() {
+        let d0 = map_drag_world_delta_fallback(10, 0, 0.0, 1.0);
+        assert!((d0[0] + 25.0).abs() < 1e-4 && d0[1].abs() < 1e-4);
+        let d90 = map_drag_world_delta_fallback(10, 0, 90.0, 1.0);
+        assert!(d90[0].abs() < 1e-3 && (d90[1] - 25.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_menu_mouse_wheel_stepper_and_rmb_back() {
+        let mut st = MenuMouseState::default();
+        // Entering menu while RMB was already held (aiming in 3D) must swallow until release
+        let o0 = st.step(true, false, false, true, true);
+        assert!(!o0.rmb_back);
+        let _ = st.step(true, false, false, false, true);
+        // Fresh RMB click inside client fires 2-tick back pulse once (no repeat while held)
+        assert!(st.step(true, false, false, true, true).rmb_back);
+        assert!(st.step(true, false, false, true, true).rmb_back);
+        assert!(!st.step(true, false, false, true, true).rmb_back);
+        // RMB outside client area (e.g. titlebar) must NOT fire back
+        let _ = st.step(true, false, false, false, false);
+        assert!(!st.step(true, false, false, true, false).rmb_back);
+
+        // Consecutive wheel-down notches emit Down with a 1-tick release gap between them
+        let w1 = st.step(true, false, true, false, true);
+        let w2 = st.step(true, false, true, false, true);
+        let w3 = st.step(true, false, false, false, true);
+        let w4 = st.step(true, false, false, false, true);
+        assert_eq!(w1.wheel_dir, Some(MenuWheelDir::Down));
+        assert_eq!(w2.wheel_dir, None, "1-tick gap resets RAGE edge detector");
+        assert_eq!(w3.wheel_dir, Some(MenuWheelDir::Down));
+        assert_eq!(w4.wheel_dir, None);
+
+        // Leaving menu clears state cleanly
+        let off = st.step(false, true, false, true, true);
+        assert_eq!(off, MenuMouseOutputs::default());
     }
 }

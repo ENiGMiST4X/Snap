@@ -495,6 +495,14 @@ pub fn resolve_pc_icon_for_token(raw_token: &str) -> Option<u32> {
     if t.is_empty() {
         return None;
     }
+    // Direct PC keycap icon token (`~INPUT_PCKEY_<100..199>~`) used by PC Settings keybind rows.
+    if let Some(id_str) = strip_prefix_ci(t, "INPUT_PCKEY_") {
+        if let Ok(id) = id_str.parse::<u32>() {
+            if pc_icon_by_id(id).is_some() {
+                return Some(id);
+            }
+        }
+    }
     if let Some(hex) = strip_prefix_ci(t, "INPUTHC_0x") {
         if let Ok(hash) = u32::from_str_radix(hex, 16) {
             if let Some(icon) = resolve_pc_icon_for_action_hash_val(hash) {
@@ -730,18 +738,31 @@ pub unsafe extern "system" fn gta6_pc_kbm_resolve_prompt_token(
             this_ptr, token_str, token_len, out_list, hint_mode, flag1, a7, a8, a9,
         )
     };
-    if !should_show_pc_icons() {
-        if orig_ret > 0 {
-            XBOX_ICON_RESOLVES.fetch_add(1, Ordering::Relaxed);
-        }
-        return orig_ret;
-    }
     let tok_opt = if !token_str.is_null() && token_len > 0 && token_len <= 160 {
         let slice = unsafe { std::slice::from_raw_parts(token_str, token_len) };
         std::str::from_utf8(slice).ok()
     } else {
         None
     };
+    // Direct PC keycap tokens (`~INPUT_PCKEY_<100..199>~`) ALWAYS resolve to PC vector icons
+    // even when HUD prompt mode is temporarily set to Xbox, so the PC keybinding list stays clear.
+    if let Some(tok) = tok_opt {
+        let trimmed = tok.trim().trim_matches('~').trim();
+        if let Some(id_str) = strip_prefix_ci(trimmed, "INPUT_PCKEY_") {
+            if let Ok(id) = id_str.parse::<u32>() {
+                if pc_icon_by_id(id).is_some() {
+                    PC_ICON_RESOLVES.fetch_add(1, Ordering::Relaxed);
+                    return unsafe { rewrite_icon_list_single(out_list, id) };
+                }
+            }
+        }
+    }
+    if !should_show_pc_icons() {
+        if orig_ret > 0 {
+            XBOX_ICON_RESOLVES.fetch_add(1, Ordering::Relaxed);
+        }
+        return orig_ret;
+    }
     let orig_ids_v = if kbm_diag_verbose_enabled() {
         unsafe { snapshot_icon_ids(out_list, orig_ret) }
     } else {

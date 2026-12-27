@@ -5,6 +5,7 @@ mod bcpack;
 mod cityhash;
 mod cook_geom;
 mod cook_input_icons;
+mod cook_pc_ui_prefabs;
 mod cook_rsc;
 mod cook_shaders;
 mod cook_ttpf;
@@ -303,6 +304,18 @@ enum Cmd {
     },
     /// Independently verify cooked `input_icons.gfx` inside a `data.rpf` (checks all 38 Xbox icons + all 100 PC icons)
     VerifyInputIcons {
+        rpf: PathBuf,
+    },
+    /// Offline cook PC Settings UI `RBF0` prefabs (`< Value >` steppers without X/Y counters and
+    /// right-aligned keycap/value column on `settings_list_item_value_link`) inside a cooked `data.rpf`
+    CookPcUiPrefabs {
+        src: PathBuf,
+        dst: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        level: i32,
+    },
+    /// Independently verify cooked PC Settings UI `RBF0` prefabs inside a `data.rpf`
+    VerifyPcUiPrefabs {
         rpf: PathBuf,
     },
 }
@@ -1958,6 +1971,26 @@ fn main() -> Result<()> {
             println!(
                 "VerifyInputIcons OK in {:.2}s: xbox_icons={xbox_ok} pc_icons={pc_ok} total_sprites={sprites} ({})",
                 t0.elapsed().as_secs_f64(),
+                rpf.display()
+            );
+        }
+        Cmd::CookPcUiPrefabs { src, dst, level } => {
+            let t0 = Instant::now();
+            let cooked = rpf9::cook_pc_ui_prefabs_in_rpf(&src, &dst, &cli.exe, level)?;
+            println!(
+                "CookPcUiPrefabs OK in {:.2}s: cooked {} UI prefab(s) -> {}",
+                t0.elapsed().as_secs_f64(),
+                cooked,
+                dst.display()
+            );
+        }
+        Cmd::VerifyPcUiPrefabs { rpf } => {
+            let t0 = Instant::now();
+            let verified = rpf9::verify_pc_ui_prefabs_in_rpf(&rpf, Some(&cli.exe))?;
+            println!(
+                "VerifyPcUiPrefabs OK in {:.2}s: verified {} PC Settings UI prefab(s) ({})",
+                t0.elapsed().as_secs_f64(),
+                verified,
                 rpf.display()
             );
         }

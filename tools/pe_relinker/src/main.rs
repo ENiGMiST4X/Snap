@@ -9243,6 +9243,95 @@ const FN_PATCH_TABLE: &[FnPatchSpec] = &[
             suffix: &[],
         },
     },
+    // Native Settings UI ValueConverter registry (`fwuiValueConversionRegistry::Find 0x018748b0`)
+    // All 3 lookup sites so native `Stepper (0xe87016bd)` and `Toggle (0x21fd55a2)` controls render
+    // dynamic right-aligned UTF-8 option labels and `Button (0xb45c2d5a)` bottom-bar hints cleanly:
+    FnPatchSpec {
+        label: "pc_settings_vc_find_0x100ba31",
+        phase: "Plat",
+        rva: 0x0100_ba31,
+        expected: &[0xe9, 0x7a, 0x8e, 0x86, 0x00],
+        action: PatchAction::TailJumpExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_find_value_converter",
+            prefix: &[],
+        },
+    },
+    FnPatchSpec {
+        label: "pc_settings_vc_find_0x1874806",
+        phase: "Plat",
+        rva: 0x0187_4806,
+        expected: &[0xe8, 0x95, 0x00, 0x00, 0x00],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_find_value_converter",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
+    FnPatchSpec {
+        label: "pc_settings_vc_find_0x22e4c0e",
+        phase: "Plat",
+        rva: 0x022e_4c0e,
+        expected: &[0xe8, 0x8d, 0xfc, 0x58, 0xff],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_find_value_converter",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
+    // Native Settings UI `Button (0xb45c2d5a)` click dispatch: ALL 4 callers of
+    // `rage__fwuiFlowOp::Execute (0x0230bb90)` (`0x02329e8d`, `0x02332c2d`, `0x02339555`, `0x02a261d5`)
+    // for zero-radio-circle action & keybind rows:
+    FnPatchSpec {
+        label: "pc_settings_flow_op_0x2329e8d",
+        phase: "Plat",
+        rva: 0x0232_9e8d,
+        expected: &[0xe8, 0xfe, 0x1c, 0xfe, 0xff],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_on_flow_op",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
+    FnPatchSpec {
+        label: "pc_settings_flow_op_0x2332c2d",
+        phase: "Plat",
+        rva: 0x0233_2c2d,
+        expected: &[0xe8, 0x5e, 0x8f, 0xfd, 0xff],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_on_flow_op",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
+    FnPatchSpec {
+        label: "pc_settings_flow_op_0x2339555",
+        phase: "Plat",
+        rva: 0x0233_9555,
+        expected: &[0xe8, 0x36, 0x26, 0xfd, 0xff],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_on_flow_op",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
+    FnPatchSpec {
+        label: "pc_settings_flow_op_0x2a261d5",
+        phase: "Plat",
+        rva: 0x02a2_61d5,
+        expected: &[0xe8, 0xb6, 0x59, 0x8e, 0xff],
+        action: PatchAction::CallExport {
+            dll: TargetDll::Gta6Platform,
+            symbol: "gta6_pc_settings_on_flow_op",
+            prefix: &[],
+            suffix: &[],
+        },
+    },
     // =========================================================================
     // Phase 1 Upscaling: PC Native AMD FidelityFX FSR 3.1+ & Render Scale
     // =========================================================================

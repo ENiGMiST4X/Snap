@@ -166,6 +166,7 @@ pub struct KbmConfig {
     pub sens_drive: f32,
     pub invert_y: bool,
     pub prompt_mode: PromptIconMode,
+    pub keybind_hud_enabled: bool,
     pub digital: Vec<LiveDigitalBinding>,
     pub axes: Vec<LiveAxisBinding>,
     pub special: SpecialKeys,
@@ -679,6 +680,7 @@ impl KbmConfig {
             sens_drive: DEFAULT_SENS_DRIVE,
             invert_y: false,
             prompt_mode: PromptIconMode::Auto,
+            keybind_hud_enabled: true,
             digital,
             axes,
             special: SpecialKeys::default(),
@@ -946,6 +948,7 @@ impl KbmConfig {
         self.sens_drive = DEFAULT_SENS_DRIVE;
         self.invert_y = false;
         self.prompt_mode = PromptIconMode::Auto;
+        self.keybind_hud_enabled = true;
         for b in &mut self.digital {
             b.primary = b.default_primary;
             b.secondary = b.default_secondary;
@@ -960,6 +963,7 @@ impl KbmConfig {
             || (self.sens_drive - other.sens_drive).abs() > 1e-4
             || self.invert_y != other.invert_y
             || self.prompt_mode != other.prompt_mode
+            || self.keybind_hud_enabled != other.keybind_hud_enabled
             || self.digital.len() != other.digital.len()
         {
             return false;
@@ -1306,6 +1310,10 @@ pub fn serialize_config_json(cfg: &KbmConfig) -> String {
         "  \"prompt_mode\": \"{}\",\n",
         cfg.prompt_mode.as_str()
     ));
+    s.push_str(&format!(
+        "  \"keybind_hud_enabled\": {},\n",
+        if cfg.keybind_hud_enabled { "true" } else { "false" }
+    ));
     s.push_str("  \"bindings\": {\n");
     // Emit all non-default bindings plus all user-visible bindings for easy inspection/editing.
     let mut rows: Vec<&LiveDigitalBinding> = cfg
@@ -1422,6 +1430,15 @@ pub fn parse_config_json(text: &str, cfg: &mut KbmConfig) -> Result<(), &'static
                     "prompt_mode" => {
                         if let Some(m) = PromptIconMode::from_str(v.trim_matches('"')) {
                             cfg.prompt_mode = m;
+                            parsed_any = true;
+                        }
+                    }
+                    "keybind_hud_enabled" => {
+                        if v == "true" {
+                            cfg.keybind_hud_enabled = true;
+                            parsed_any = true;
+                        } else if v == "false" {
+                            cfg.keybind_hud_enabled = false;
                             parsed_any = true;
                         }
                     }
