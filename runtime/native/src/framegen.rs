@@ -246,9 +246,12 @@ struct PcFgDll {
     destroy: FnDestroy,
     configure: FnConfigure,
     dispatch: FnDispatch,
+    query: Option<crate::fsr::FnQuery>,
 }
 unsafe impl Send for PcFgDll {}
 unsafe impl Sync for PcFgDll {}
+
+static DETECTED_FG_VER: OnceLock<(u8, String)> = OnceLock::new();
 
 // =============================================================================
 // Public Mode / Availability / Telemetry Types
@@ -265,7 +268,8 @@ impl FrameGenMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "" | "off" | "0" | "false" | "disabled" | "none" => Some(Self::Off),
-            "fsr3_fg" | "fsr3" | "fsr" | "fg" | "on" | "1" | "true" => Some(Self::Fsr3Fg),
+            "fsr3_fg" | "fsr4_fg" | "fsr_fg" | "fsr3" | "fsr4" | "fsr" | "fg" | "on" | "1"
+            | "true" => Some(Self::Fsr3Fg),
             _ => None,
         }
     }
@@ -311,6 +315,7 @@ pub struct FrameGenOsdSnapshot {
     pub generated_frames: u64,
     pub last_dispatch_ms: f64,
     pub last_pacing_err_ms: f64,
+    pub ver_major: u8,
 }
 
 // =============================================================================
@@ -813,12 +818,13 @@ unsafe fn try_load_fg_loader(loader_path: &Path) -> Option<PcFgDll> {
         return None;
     }
 
-    let (c, d, cfg, dp) = unsafe {
+    let (c, d, cfg, dp, q) = unsafe {
         (
             GetProcAddress(hmod, b"ffxCreateContext\0".as_ptr()),
             GetProcAddress(hmod, b"ffxDestroyContext\0".as_ptr()),
             GetProcAddress(hmod, b"ffxConfigure\0".as_ptr()),
             GetProcAddress(hmod, b"ffxDispatch\0".as_ptr()),
+            GetProcAddress(hmod, b"ffxQuery\0".as_ptr()),
         )
     };
     if let (Some(c), Some(d), Some(cfg), Some(dp)) = (c, d, cfg, dp) {
@@ -831,6 +837,7 @@ unsafe fn try_load_fg_loader(loader_path: &Path) -> Option<PcFgDll> {
             destroy: unsafe { std::mem::transmute::<_, FnDestroy>(d) },
             configure: unsafe { std::mem::transmute::<_, FnConfigure>(cfg) },
             dispatch: unsafe { std::mem::transmute::<_, FnDispatch>(dp) },
+            query: q.map(|f| unsafe { std::mem::transmute::<_, crate::fsr::FnQuery>(f) }),
         });
     }
     unsafe { FreeLibrary(hmod) };
@@ -884,6 +891,29 @@ pub fn availability() -> (bool, FrameGenUnavailReason) {
 
 pub fn is_available() -> bool {
     availability().0
+}
+
+/// Returns `(major, version_name)` for the active PC GPU's highest-priority supported
+/// FFX Frame Generation provider (e.g. `(4, "4.0.2")` for ML FG on RDNA4 / RX 9070,
+/// `(3, "3.1.6")` for FSR 3 FG on other GPUs). Cached once the D3D12 device is live.
+pub fn detected_fg_version() -> (u8, String) {
+    if let Some(cached) = DETECTED_FG_VER.get() {
+        return cached.clone();
+    }
+    let Some(dll) = pc_fg_dll() else {
+        return (0, String::new());
+    };
+    let Some(query_fn) = dll.query else {
+        return (0, String::new());
+    };
+    let Some(detected) = crate::fsr::query_ffx_top_version(
+        query_fn,
+        FFX_API_CREATE_CONTEXT_DESC_TYPE_FG,
+        "[NativeFG]",
+    ) else {
+        return (0, String::new());
+    };
+    DETECTED_FG_VER.get_or_init(|| detected).clone()
 }
 
 pub fn is_actively_generating() -> bool {
@@ -1119,8 +1149,9 @@ impl FgRuntimeState {
         self.need_reset_next = true;
         self.prepared_valid = false;
         self.prev_cam = None;
+        let (fg_maj, fg_ver) = detected_fg_version();
         safety::log_line(&format!(
-            "[NativeFG] ffxCreateContext OK (explicit NO_SWAPCHAIN_CONTEXT_NOTIFY, 0 proxy swapchain): ctx={:#x} dims={disp_w}x{disp_h} flags={flags:#x} ver={FFX_FG_API_VERSION_LATEST:#x}",
+            "[NativeFG] ffxCreateContext OK (explicit NO_SWAPCHAIN_CONTEXT_NOTIFY, 0 proxy swapchain): ctx={:#x} provider_ver={fg_ver}(major={fg_maj}) dims={disp_w}x{disp_h} flags={flags:#x} api_ver={FFX_FG_API_VERSION_LATEST:#x}",
             ctx_ptr as usize
         ));
         true
@@ -1830,12 +1861,14 @@ pub fn osd_snapshot() -> FrameGenOsdSnapshot {
     } else {
         None
     };
+    let (ver_major, _) = detected_fg_version();
     FrameGenOsdSnapshot {
         active: true,
         display_fps_05s: disp_fps,
         generated_frames: FG_GENERATED_FRAMES.load(Ordering::Relaxed),
         last_dispatch_ms: FG_DISPATCH_US_LAST.load(Ordering::Relaxed) as f64 / 1000.0,
         last_pacing_err_ms: FG_PACING_ERR_US_LAST.load(Ordering::Relaxed) as f64 / 1000.0,
+        ver_major,
     }
 }
 
@@ -1929,8 +1962,13 @@ pub fn shutdown_and_log_summary(reason: &str) {
         0.0
     };
     let (avail, avail_reason) = availability();
+    let (_, fg_ver) = if avail {
+        detected_fg_version()
+    } else {
+        (0, String::new())
+    };
     safety::log_line(&format!(
-        "[NativeFG] summary[{reason}]: fg_enabled={} avail={}({}) fg_generated_frames={gen_frames} fg_dispatch_ms={avg_disp_ms:.3} fg_pacing_err_ms={avg_pace_err_ms:.3} prepare=({prep_ok}/{prep_err}) dispatch=({disp_ok}/{disp_err}) resets={resets} skipped={skips} create={} destroy={} first_err={}",
+        "[NativeFG] summary[{reason}]: fg_enabled={} avail={}({}) provider_ver={fg_ver} fg_generated_frames={gen_frames} fg_dispatch_ms={avg_disp_ms:.3} fg_pacing_err_ms={avg_pace_err_ms:.3} prepare=({prep_ok}/{prep_err}) dispatch=({disp_ok}/{disp_err}) resets={resets} skipped={skips} create={} destroy={} first_err={}",
         u8::from(req == FrameGenMode::Fsr3Fg && avail),
         u8::from(avail),
         avail_reason.label(),

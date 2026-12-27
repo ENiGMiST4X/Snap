@@ -4,7 +4,7 @@
 
 > **项目定位**：`doomsday` 是一个正在进行的 **Windows 原生 D3D12 移植**。我们不使用运行时兼容层/翻译器，也不 hook 引擎函数——在**构建期**把游戏 EXE 重链接为原生程序、用原生 D3D12 平台层整体替换主机图形平台层，并用自研**离线着色器编译器**把 Xbox GFX10 着色器翻译为 SM 6.6 DXIL（Wave64 + Wave32 双目标）。运行时不转发、不翻译、不模拟。
 >
-> **当前状态（`0.0.18c`）**：基于 `0.0.18b` 的稳定性与设置体验热修（修复游戏内动态关闭 AMD FSR 3 帧生成或切超分时触发 `0xDEADD312` GPU 挂死、修复 3D 中切画质预设或开关 FSR/FG 后约 8 ms 触发 `doomsday.exe+0x7b5799` 空指针崩溃 `0xC0000005`、将「控制」页「输入设备」改为 `<键盘鼠标>/<手柄>` 单项互斥切换器，零重译免预热；已包含 `0.0.18a`/`0.0.18b` 全部热修）。可安装、可进入 3D 自由漫游、主线任务与驾驶；`0.0.18` 合入全部 7 支特性与修复分支：① **游戏内原生「显示设置 / 画质设置」页**（逐项画质可调、15 秒回滚确认、实时 DXGI 显存条、精简/详细 OSD）、**AMD FSR 3.1+ 超分**（可调渲染比例/锐化，默认 TAA2 1:1 不变）与 **AMD FSR 3 帧生成**（显式派发，默认关闭 0 DLL 加载，4K 独立 UI RT，随包内置官方签名 AMD FidelityFX SDK 2.0 运行库 83.34 MiB，补录极高预设 129 条 PSO 入内置热集）；② **原生 Mod 加载器**（`Mods/<名称>/`，设置页「MOD 管理」支持 `ws_start/ws_stop` 热启停，手机主屏第 11 格原生 Mod 图标，严格 10 节 W^X PE 修复 `.reloc` 升序恢复 ASLR，键盘改走 `WM_KEY*` 消除浮层按键穿透）；③ **键鼠体验升级**（驾驶自由视角不再强制自动回正、偷车打火改成长按 `R` 1.8 s + 360° `[R]` 环、修复 BUG #18 长按 `↑` 手机 AI 窥视与 BUG #19 武器柜 `[TAB]` 装备/`Q` 不冲突；Xbox 手柄 100% 原样透传）；④ **BUG #20/21 根治**（异步重叠 I/O + 线程局部解压 + FIFO 调度使剧情切镜落位提速超 50%；修复 `Alt`/系统菜单/最小化/长局 `Alt+F4` 被看门狗误杀 `0xDEAD6903`）。1440p 1:1 最高画质默认档（TAA2 1:1、帧生成关）RX 9070 实测：市中心 **`61.49 fps`**（`16.26 ms`, `1% low 24.23 ms`）/ 驾驶 **`56.23 fps`**（`17.78 ms`, `1% low 24.50 ms`, `>33.3 ms = 0`）/ 干净首局 `cold_compile=0 / load_miss=0 / fg_fresh_pso=0`。已完成实机验证的硬件：**AMD RX 9070 16 GB（Win11）**、**AMD RDNA2 集显 `0x13C0`（Win11）**、**NVIDIA RTX 4060 Ti 16 GB（Win10 22H2，Phase 4 验证 FSR 67% + FG 达 `Nat 30 -> Disp 60`，合入终版未追加远程复测）**。每版更新公告见下方。
+> **当前状态（`0.0.18d`）**：基于 `0.0.18c` 的超分与帧生成版本自动识别更新（取消写死的「AMD FSR 3.1+ / FSR3 / FG x2」文案，改为运行时直调官方 AMD FidelityFX SDK 2.0 `ffxQuery(GETVERSIONS)` 按当前显卡实际启用的最高提供者自动识别：RX 9000 / RDNA4 显示 `AMD FSR 4 (4.1.2)` + `AMD FSR 4 帧生成 (4.0.2)` 与 OSD `FSR4 / FG4 x2`，RX 6000/7000 与 NVIDIA RTX 诚实显示 `AMD FSR 3.1 (3.1.6)` + `AMD FSR 3 帧生成 (3.1.6)` 与 OSD `FSR3 / FG3 x2`，零重译免预热；完整包含 `0.0.18a`~`0.0.18c` 全部稳定性与设置页修复）。可安装、可进入 3D 自由漫游、主线任务与驾驶；`0.0.18` 合入全部 7 支特性与修复分支：① **游戏内原生「显示设置 / 画质设置」页**（逐项画质可调、15 秒回滚确认、实时 DXGI 显存条、精简/详细 OSD）、**AMD FSR 超分**（自动按显卡启用 FSR 4 / FSR 3.1，可调渲染比例/锐化，默认 TAA2 1:1 不变）与 **AMD FSR 帧生成**（显式派发，自动按显卡启用 FSR 4 ML FG / FSR 3 FG，默认关闭 0 DLL 加载，4K 独立 UI RT，随包内置官方签名 AMD FidelityFX SDK 2.0 运行库 83.34 MiB，补录极高预设 129 条 PSO 入内置热集）；② **原生 Mod 加载器**（`Mods/<名称>/`，设置页「MOD 管理」支持 `ws_start/ws_stop` 热启停，手机主屏第 11 格原生 Mod 图标，严格 10 节 W^X PE 修复 `.reloc` 升序恢复 ASLR，键盘改走 `WM_KEY*` 消除浮层按键穿透）；③ **键鼠体验升级**（驾驶自由视角不再强制自动回正、偷车打火改成长按 `R` 1.8 s + 360° `[R]` 环、修复 BUG #18 长按 `↑` 手机 AI 窥视与 BUG #19 武器柜 `[TAB]` 装备/`Q` 不冲突；Xbox 手柄 100% 原样透传）；④ **BUG #20/21 根治**（异步重叠 I/O + 线程局部解压 + FIFO 调度使剧情切镜落位提速超 50%；修复 `Alt`/系统菜单/最小化/长局 `Alt+F4` 被看门狗误杀 `0xDEAD6903`）。1440p 1:1 最高画质默认档（TAA2 1:1、帧生成关）RX 9070 实测：市中心 **`61.49 fps`**（`16.26 ms`, `1% low 24.23 ms`）/ 驾驶 **`56.23 fps`**（`17.78 ms`, `1% low 24.50 ms`, `>33.3 ms = 0`）/ 干净首局 `cold_compile=0 / load_miss=0 / fg_fresh_pso=0`。已完成实机验证的硬件：**AMD RX 9070 16 GB（Win11）**、**AMD RDNA2 集显 `0x13C0`（Win11）**、**NVIDIA RTX 4060 Ti 16 GB（Win10 22H2，Phase 4 验证 FSR 67% + FG 达 `Nat 30 -> Disp 60`，合入终版未追加远程复测）**。每版更新公告见下方。
 >
 > **开源声明（GNU GPL v3.0）**：本项目的**核心原生运行库源码（`runtime/native/`、`runtime/platform/`）与离线转译工具链源码（`tools/pe_relinker/`、`tools/rpf9_cooker/`、`tools/bink_cooker/`、`tools/pso_prewarm/`、`tools/shader_compiler/`、`tools/arch_guard/` 等）现已全面以 GNU GPL v3.0 开源**，欢迎任何人审阅源码、运行 `bridge_guard.py` 并自行从源码构建，独立验证“零运行时转发、零翻译、纯原生 D3D12”。
 > - GitHub 仓库：https://github.com/Native-Game-S/doomsday
@@ -28,9 +28,19 @@
 
 ---
 
-## 更新公告（`0.0.18c`）
+## 更新公告（`0.0.18d`）
 
-### doomsday 0.0.18c 稳定性与设置体验热修（基于 0.0.18b，零重译免预热）
+### doomsday 0.0.18d 超分与帧生成版本自动识别更新（基于 0.0.18c，零重译免预热）
+
+- **AMD FSR 超分与帧生成运行时版本自动识别（取消写死文案）**：
+  - **背景**：随包内置的官方签名 AMD FidelityFX SDK 2.0 运行库（`upscaler 4.1.2.4555` + `framegeneration 4.0.2.4555`）在支持 FP8 WMMA 的 RDNA4 显卡（如 RX 9070）上实际已由 FFX SDK 自动创建 **FSR 4 (`4.1.2`)** 与 **ML 帧生成 (`4.0.2`)**，但此前游戏内设置页、OSD 与日志文案写死了 `AMD FSR 3.1+` / `FSR3` / `FG x2`。
+  - **改动**：改为在运行时直调官方 `ffxQuery(FFX_API_QUERY_DESC_TYPE_GETVERSIONS)` 针对当前真卡 `ID3D12Device*` 查询最高优先级提供者版本，并经跨 DLL C-ABI（`PC_SETTINGS_CABI_VER=3`）实时透传至「画质设置」页、性能监视器 (OSD) 与运行日志：
+    - **AMD RX 9000（RDNA4）**：选项与说明栏显示 **`AMD FSR 4 (4.1.2)`** / **`AMD FSR 4 帧生成 (4.0.2)`**，OSD 显示 **`FSR4`** / **`[FG4 x2]`**；
+    - **AMD RX 6000/7000 与 NVIDIA RTX**：诚实识别并显示 **`AMD FSR 3.1 (3.1.6)`** / **`AMD FSR 3 帧生成 (3.1.6)`**，OSD 显示 **`FSR3`** / **`[FG3 x2]`**；
+    - 保持 `settings.json` Schema v2 向后兼容，默认 TAA2 1:1 + 帧生成关闭时维持零 FFX DLL 加载。
+- **极速免重译升级**：已完成 `0.0.18` ~ `0.0.18c` 转译的用户升级后自动跳过全部第 1–8 步（零重译、零重跑视频/着色器/PSO 预热），直接点击开始游戏即可。
+
+### 历史版本摘要（`0.0.18c`）
 
 - **修复游戏中动态关闭 AMD FSR 3 帧生成或切换超分模式触发 GPU 挂死 `0xDEADD312`（`0x887A0006 DXGI_ERROR_DEVICE_HUNG`）的 P0 闪退**：
   - **根因**：UI 线程调用 `framegen::set_live_mode(Off)` 时未排空图形直连队列（`Q_DIRECT_0`）即同步执行 `ffxDestroyContext`，销毁了仍在 GPU 执行中的 FFX 内部堆/资源；同样在交换链尺寸变化与 `gta6_native_fsr_destroy` 时缺少直连队列同步排空。

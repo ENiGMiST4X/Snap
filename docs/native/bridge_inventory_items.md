@@ -149,10 +149,10 @@
 | 141 | `native` `gta6_native_dev_desc_inc` (`.def:164` / `runtime/native/src/queue.rs:978`) | 启动一次 | **桥** | queue.rs:721 -> descriptors.rs:149-182；硬件调原生 GetDescriptorHandleIncrementSize，但 WARP 强返 32 隐藏 64B 步长+Xbox kind>=4 兜底 | 剩余：清理 Xbox kind>=4 兜底 | | | |
 | 142 | `native` `gta6_native_dev_create_rtv` (`.def:165` / `runtime/native/src/queue.rs:983`) | 每次创建 | **原生** | queue.rs:731 -> descriptors.rs:2680；替 0x00cc29e4，透传原生 CreateRenderTargetView | 原生创建，保留 | | | |
 | 143 | `native` `gta6_native_dev_create_dsv` (`.def:166` / `runtime/native/src/queue.rs:993`) | 每次创建 | **原生** | queue.rs:741 -> descriptors.rs:2707；替 0x014a69e2，透传原生 CreateDepthStencilView | 原生创建，保留 | | | |
-| 144 | `native` `gta6_native_fsr_create` (`.def:169` / `runtime/native/src/fsr.rs:831`) | 启动一次 | **原生** | fsr.rs:105；直调官方 PC amd_fidelityfx_dx12.dll::ffxCreateContext，缺失如实报 RUNTIME_ERROR | 原生 PC FSR，保留 | | | |
-| 145 | `native` `gta6_native_fsr_destroy` (`.def:170` / `runtime/native/src/fsr.rs:876`) | 启动一次 | **原生** | fsr.rs:121；直调 ffxDestroyContext | 原生 PC FSR，保留 | | | |
-| 146 | `native` `gta6_native_fsr_dispatch` (`.def:171` / `runtime/native/src/fsr.rs:924`) | 每帧 | **原生** | fsr.rs:156；直调 ffxDispatch | 原生 PC FSR，保留 | | | |
-| 147 | `native` `gta6_native_fsr_query` (`.def:172` / `runtime/native/src/fsr.rs:904`) | 启动一次 | **原生** | fsr.rs:136；直调 ffxQuery，缺失如实报 RUNTIME_ERROR | 原生 PC FSR，保留 | | | |
+| 144 | `native` `gta6_native_fsr_create` (`.def:169` / `runtime/native/src/fsr.rs:995`) | 启动一次 | **原生** | fsr.rs:105；直调官方 PC amd_fidelityfx_dx12.dll::ffxCreateContext，缺失如实报 RUNTIME_ERROR | 原生 PC FSR，保留 | | | |
+| 145 | `native` `gta6_native_fsr_destroy` (`.def:170` / `runtime/native/src/fsr.rs:1042`) | 启动一次 | **原生** | fsr.rs:121；直调 ffxDestroyContext | 原生 PC FSR，保留 | | | |
+| 146 | `native` `gta6_native_fsr_dispatch` (`.def:171` / `runtime/native/src/fsr.rs:1090`) | 每帧 | **原生** | fsr.rs:156；直调 ffxDispatch | 原生 PC FSR，保留 | | | |
+| 147 | `native` `gta6_native_fsr_query` (`.def:172` / `runtime/native/src/fsr.rs:1070`) | 启动一次 | **原生** | fsr.rs:136；直调 ffxQuery，缺失如实报 RUNTIME_ERROR | 原生 PC FSR，保留 | | | |
 | 148 | `native` `gta6_native_rtas_get_prebuild_info` (`.def:175` / `runtime/native/src/dxr.rs:4026`) | 每帧 | **原生** | dxr.rs:1828 (`ba016fe`)；`[0x075df0a8]` 已存真实 PC `ID3D12Device*`，直接调用原生 `ID3D12Device5::GetRaytracingAccelerationStructurePrebuildInfo`（BD-011 壳已删） | 已拆 BD-011（`ba016fe`），原生保留 | | | |
 | 149 | `native` `gta6_native_cl_build_rtas` (`.def:176` / `runtime/native/src/dxr.rs:4152`) | 每帧 | **原生** | dxr.rs（R23 Step 3）；`sys_raw_srv_for_pc_buffer_va` 已彻底删除，直接读取 `bvh_record` 尾部预分配 `(vb_rel, ib_rel, xf_rel)` 经 `resolve_sys_raw_srv_from_rel` 写 `BlasGeomMeta` | 已原生 | | | |
 | 150 | `native` `gta6_native_rtas_copy` (`.def:177` / `runtime/native/src/dxr.rs:4350`) | 每帧 | **原生** | dxr.rs（R23 Step 3）；直调原生 `CopyRaytracingAccelerationStructure` 并复用预分配 `BlasGeomMeta` | 已原生 | | | |

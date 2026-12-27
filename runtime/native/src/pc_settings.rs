@@ -2360,7 +2360,7 @@ unsafe fn apply_single_cfg_to_raw(settings: *mut u8, cfg: &PcSettingsV2) {
 // Phase 3: Cross-DLL C-ABI, Live Apply Queue, 15s Rollback & DXGI VRAM Budget
 // =============================================================================
 
-pub const PC_SETTINGS_CABI_VER: u32 = 2;
+pub const PC_SETTINGS_CABI_VER: u32 = 3;
 
 pub const APPLY_FLAG_SAVE_DISK: u32 = 1 << 0;
 pub const APPLY_FLAG_DISPLAY: u32 = 1 << 1;
@@ -2510,6 +2510,19 @@ pub struct PcSettingsRuntimeStatusC {
     pub live_width: u32,
     pub live_height: u32,
     pub rollback_reverted_seq: u32,
+    pub fsr_ver_major: u8,
+    pub fg_ver_major: u8,
+    pub _pad_ffx_ver: [u8; 2],
+    pub fsr_ver_str: [u8; 16],
+    pub fg_ver_str: [u8; 16],
+}
+
+fn encode_cstr_fixed_16(s: &str) -> [u8; 16] {
+    let mut buf = [0u8; 16];
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(15);
+    buf[..n].copy_from_slice(&bytes[..n]);
+    buf
 }
 
 /// Exact Series X (`0xbeefbabe`) baseline defaults, preferring runtime-captured
@@ -3784,11 +3797,22 @@ pub fn c_abi_query_status(
     let delta_mb = estimate_vram_delta_mb(&eval_flat, &boot);
     let restart_req = compute_restart_required(&active_flat, &boot);
     let (lw, lh) = crate::present::display_size();
+    let fsr_avail = crate::fsr::is_available();
+    let (fsr_ver_major, fsr_ver_name) = if fsr_avail {
+        crate::fsr::detected_upscaler_version()
+    } else {
+        (0, String::new())
+    };
     let (fg_avail, fg_reason) = crate::framegen::availability();
+    let (fg_ver_major, fg_ver_name) = if fg_avail {
+        crate::framegen::detected_fg_version()
+    } else {
+        (0, String::new())
+    };
     let st = PcSettingsRuntimeStatusC {
         abi_version: PC_SETTINGS_CABI_VER,
         struct_size: std::mem::size_of::<PcSettingsRuntimeStatusC>() as u32,
-        fsr_available: u8::from(crate::fsr::is_available()),
+        fsr_available: u8::from(fsr_avail),
         restart_required: u8::from(restart_req),
         rollback_active: u8::from(rb_active),
         osd_visible_live: u8::from(crate::osd::is_visible()),
@@ -3804,6 +3828,11 @@ pub fn c_abi_query_status(
         live_width: lw,
         live_height: lh,
         rollback_reverted_seq: ROLLBACK_REVERTED_SEQ.load(Ordering::Acquire),
+        fsr_ver_major,
+        fg_ver_major,
+        _pad_ffx_ver: [0; 2],
+        fsr_ver_str: encode_cstr_fixed_16(&fsr_ver_name),
+        fg_ver_str: encode_cstr_fixed_16(&fg_ver_name),
     };
     unsafe { *out_status = st };
     1
@@ -4177,5 +4206,16 @@ mod tests {
             b[0x5a9] = 1;
             assert!(!csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
         }
+    }
+
+    #[test]
+    fn runtime_status_cabi_layout_and_fixed_cstr() {
+        assert_eq!(PC_SETTINGS_CABI_VER, 3);
+        assert_eq!(std::mem::size_of::<PcSettingsRuntimeStatusC>(), 84);
+        let b = encode_cstr_fixed_16("4.1.2");
+        assert_eq!(&b[..6], b"4.1.2\0");
+        let long = encode_cstr_fixed_16("12345678901234567890");
+        assert_eq!(long[15], 0);
+        assert_eq!(&long[..15], b"123456789012345");
     }
 }

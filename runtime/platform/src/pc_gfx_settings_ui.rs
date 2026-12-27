@@ -141,7 +141,7 @@ const H_ACT_NAME_P1: u32 = 0x7F0F_1000;
 // Cross-DLL C-ABI Mirror (exact match with runtime/native/src/pc_settings.rs)
 // ============================================================================
 
-pub const PC_SETTINGS_CABI_VER: u32 = 2;
+pub const PC_SETTINGS_CABI_VER: u32 = 3;
 const APPLY_FLAG_SAVE_DISK: u32 = 1 << 0;
 const APPLY_FLAG_DISPLAY: u32 = 1 << 1;
 const APPLY_FLAG_GRAPHICS: u32 = 1 << 2;
@@ -384,6 +384,16 @@ pub struct PcSettingsRuntimeStatusC {
     pub live_width: u32,
     pub live_height: u32,
     pub rollback_reverted_seq: u32,
+    pub fsr_ver_major: u8,
+    pub fg_ver_major: u8,
+    pub _pad_ffx_ver: [u8; 2],
+    pub fsr_ver_str: [u8; 16],
+    pub fg_ver_str: [u8; 16],
+}
+
+fn decode_cstr_fixed(buf: &[u8]) -> &str {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    std::str::from_utf8(&buf[..end]).unwrap_or("").trim()
 }
 
 type FnGetFlat = unsafe extern "C" fn(*mut PcSettingsFlatC, *mut PcSettingsFlatC, *mut PcSettingsFlatC) -> u32;
@@ -1162,11 +1172,11 @@ impl GfxField {
             Self::OsdEnabled => "开启或关闭右上角原生 D3D12 性能监视器，与键盘 F10 快捷键实时双向同步；默认关闭且零性能开销。",
             Self::OsdMode => "切换性能监视器视图：精简模式仅显示 FPS、帧时间与 1% low；详细模式额外显示 GPU/VRAM/CPU 与当前超分及分辨率信息。",
             Self::QuickPreset => "一键填充下方全部独立画质项的快捷入口；修改任意单项后将自动切回“自定义”。极高*档位仅在明确验证安全的范围内提升，绝不启用不安全档位。",
-            Self::UpscaleMode => "选择原生时间抗锯齿 (TAA2) 或官方 PC 版 AMD FidelityFX FSR 3.1+ 超分辨率；缺少官方 DLL 时诚实回退原生 TAA2。",
+            Self::UpscaleMode => "选择原生时间抗锯齿 (TAA2) 或官方 PC 版 AMD FidelityFX FSR 超分辨率（按当前显卡自动识别启用 FSR 4 或 FSR 3.1）；缺少官方 DLL 时诚实回退原生 TAA2。",
             Self::UpscaleQuality => "选择常用超分渲染比例档位（100% 原生抗锯齿 / 75% 超高质量 / 67% 质量 / 59% 平衡 / 50% 性能），或拖动下方滑块自定义。",
             Self::RenderScalePct => "精确调整内部 3D 渲染分辨率比例（50% 至 100%）。UI 始终以原生高清画布合成不被模糊；首版禁用超过 100% 的超采样。",
-            Self::FsrSharpnessPct => "调整 FSR 3.1+ 内置 RCAS 锐化强度（0% 关闭至 100% 最强），仅在超分辨率方式设为 AMD FSR 3.1+ 时生效。",
-            Self::FrameGenMode => "使用官方 PC 版 AMD FidelityFX 显式帧生成（零代理交换链，默认关闭）。插帧仅提升显示流畅度，绝不计入原生帧率统计；开启后性能监视器将同时显示原生帧率与显示帧率。镜头切换与暂停菜单期间自动重置，绝不输出伪造重复帧。",
+            Self::FsrSharpnessPct => "调整 AMD FSR 内置 RCAS 锐化强度（0% 关闭至 100% 最强），仅在超分辨率方式设为 AMD FSR 时生效。",
+            Self::FrameGenMode => "使用官方 PC 版 AMD FidelityFX 显式帧生成（按当前显卡自动识别启用 FSR 4 机器学习帧生成或 FSR 3 帧生成，零代理交换链，默认关闭）。插帧仅提升显示流畅度，绝不计入原生帧率统计；开启后性能监视器将同时显示原生帧率与显示帧率。镜头切换与暂停菜单期间自动重置，绝不输出伪造重复帧。",
             Self::TaaQuality => "调整原生 TAA 抗锯齿采样质量。为保护时间全局光照与反射稳定性，最低限定为标准 (1)，禁止完全关闭。",
             Self::SharpenEnabled => "开关原生 TAA 后期锐化通道（CSettings +0x5b0）。关闭时下方 TAA 锐化强度滑块将置灰。",
             Self::TaaSharpenIntensity => "调整原生 TAA 后期锐化强度（CSettings +0x2c8，默认 1.00，最高 4.00）。",
@@ -1634,12 +1644,76 @@ impl GfxSettingsUiState {
     fn refresh_rt_status_from_native(&mut self) {
         if let Some(api) = native_api() {
             let mut st = PcSettingsRuntimeStatusC::default();
-            if unsafe { (api.query_status)(&self.staged, &mut st) } != 0 {
+            if unsafe { (api.query_status)(&self.staged, &mut st) } != 0
+                && st.abi_version == PC_SETTINGS_CABI_VER
+                && st.struct_size == std::mem::size_of::<PcSettingsRuntimeStatusC>() as u32
+            {
                 self.rt_status = st;
                 GFX_ROLLBACK_ACTIVE_FAST.store(
                     u32::from(st.rollback_active != 0),
                     Ordering::Release,
                 );
+            }
+        }
+    }
+
+    fn format_fsr_label(&self) -> String {
+        let ver = decode_cstr_fixed(&self.rt_status.fsr_ver_str);
+        match self.rt_status.fsr_ver_major {
+            4..=9 => {
+                if ver.is_empty() {
+                    "AMD FSR 4".into()
+                } else {
+                    format!("AMD FSR 4 ({ver})")
+                }
+            }
+            3 => {
+                if ver.is_empty() {
+                    "AMD FSR 3.1".into()
+                } else {
+                    format!("AMD FSR 3.1 ({ver})")
+                }
+            }
+            2 => {
+                if ver.is_empty() {
+                    "AMD FSR 2".into()
+                } else {
+                    format!("AMD FSR 2 ({ver})")
+                }
+            }
+            _ => {
+                if ver.is_empty() {
+                    "AMD FSR".into()
+                } else {
+                    format!("AMD FSR ({ver})")
+                }
+            }
+        }
+    }
+
+    fn format_fg_label(&self) -> String {
+        let ver = decode_cstr_fixed(&self.rt_status.fg_ver_str);
+        match self.rt_status.fg_ver_major {
+            4..=9 => {
+                if ver.is_empty() {
+                    "AMD FSR 4 帧生成".into()
+                } else {
+                    format!("AMD FSR 4 帧生成 ({ver})")
+                }
+            }
+            3 => {
+                if ver.is_empty() {
+                    "AMD FSR 3 帧生成".into()
+                } else {
+                    format!("AMD FSR 3 帧生成 ({ver})")
+                }
+            }
+            _ => {
+                if ver.is_empty() {
+                    "AMD FSR 帧生成".into()
+                } else {
+                    format!("AMD FSR 帧生成 ({ver})")
+                }
             }
         }
     }
@@ -1950,7 +2024,7 @@ impl GfxSettingsUiState {
             },
             GfxField::UpscaleMode => {
                 if s.upscale_mode == 1 && self.rt_status.fsr_available != 0 {
-                    "AMD FSR 3.1+".into()
+                    self.format_fsr_label()
                 } else if self.rt_status.fsr_available == 0 {
                     "原生 TAA2（未检测到 FSR DLL）".into()
                 } else {
@@ -1975,7 +2049,7 @@ impl GfxSettingsUiState {
                         _ => "不可用".into(),
                     }
                 } else if s.frame_gen_mode == 1 {
-                    "AMD FSR 帧生成".into()
+                    self.format_fg_label()
                 } else {
                     "关".into()
                 }
@@ -2609,6 +2683,12 @@ impl GfxSettingsUiState {
                 let rw = (((self.staged.width as f32) * (self.staged.render_scale_pct as f32) / 100.0).round() as u32) & !1;
                 let rh = (((self.staged.height as f32) * (self.staged.render_scale_pct as f32) / 100.0).round() as u32) & !1;
                 out.push_str(&format!("  |  内部渲染：{rw}x{rh} -> 输出：{}x{}", self.staged.width, self.staged.height));
+            }
+            if f == GfxField::UpscaleMode && self.rt_status.fsr_available != 0 {
+                out.push_str(&format!("\n当前显卡已识别：{}", self.format_fsr_label()));
+            }
+            if f == GfxField::FrameGenMode && self.rt_status.fg_available != 0 {
+                out.push_str(&format!("\n当前显卡已识别：{}", self.format_fg_label()));
             }
             if f == GfxField::FrameGenMode && self.rt_status.fg_available == 0 {
                 let why = match self.rt_status.fg_unavail_reason {
@@ -4329,5 +4409,41 @@ mod tests {
         st.selected_subpage = 1;
         st.reset_current_subpage();
         assert_eq!(st.staged.frame_gen_mode, 0);
+    }
+
+    #[test]
+    fn test_auto_detected_fsr4_and_fsr3_labels_and_cabi_size() {
+        assert_eq!(PC_SETTINGS_CABI_VER, 3);
+        assert_eq!(std::mem::size_of::<PcSettingsRuntimeStatusC>(), 84);
+
+        let mut st = GfxSettingsUiState::new();
+        st.session_open = true;
+        st.rt_status.fsr_available = 1;
+        st.rt_status.fg_available = 1;
+        st.staged.upscale_mode = 1;
+        st.staged.frame_gen_mode = 1;
+
+        // RDNA4 (RX 9070): FSR 4 (4.1.2) + ML FrameGen (4.0.2)
+        st.rt_status.fsr_ver_major = 4;
+        st.rt_status.fsr_ver_str[..5].copy_from_slice(b"4.1.2");
+        st.rt_status.fg_ver_major = 4;
+        st.rt_status.fg_ver_str[..5].copy_from_slice(b"4.0.2");
+        assert_eq!(st.format_stepper_value(GfxField::UpscaleMode), "AMD FSR 4 (4.1.2)");
+        assert_eq!(st.format_stepper_value(GfxField::FrameGenMode), "AMD FSR 4 帧生成 (4.0.2)");
+        let up_desc = st.format_text_for_hash(st.desc_hash(GfxField::UpscaleMode)).unwrap();
+        assert!(up_desc.contains("当前显卡已识别：AMD FSR 4 (4.1.2)"), "desc={up_desc}");
+        assert!(!up_desc.contains('「') && !up_desc.contains('」'));
+        let fg_desc = st.format_text_for_hash(st.desc_hash(GfxField::FrameGenMode)).unwrap();
+        assert!(fg_desc.contains("当前显卡已识别：AMD FSR 4 帧生成 (4.0.2)"), "desc={fg_desc}");
+
+        // RX 6000/7000 / NVIDIA RTX fallback: FSR 3.1 (3.1.6) + FSR 3 FG (3.1.6)
+        st.rt_status.fsr_ver_major = 3;
+        st.rt_status.fsr_ver_str = [0; 16];
+        st.rt_status.fsr_ver_str[..5].copy_from_slice(b"3.1.6");
+        st.rt_status.fg_ver_major = 3;
+        st.rt_status.fg_ver_str = [0; 16];
+        st.rt_status.fg_ver_str[..5].copy_from_slice(b"3.1.6");
+        assert_eq!(st.format_stepper_value(GfxField::UpscaleMode), "AMD FSR 3.1 (3.1.6)");
+        assert_eq!(st.format_stepper_value(GfxField::FrameGenMode), "AMD FSR 3 帧生成 (3.1.6)");
     }
 }
