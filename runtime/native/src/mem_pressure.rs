@@ -65,6 +65,8 @@ static LAST_NONLOCAL_USAGE: AtomicU64 = AtomicU64::new(0);
 static LAST_NONLOCAL_BUDGET: AtomicU64 = AtomicU64::new(0);
 static LAST_AVAIL_PHYS: AtomicU64 = AtomicU64::new(0);
 static LAST_TOTAL_PHYS: AtomicU64 = AtomicU64::new(0);
+static LAST_AVAIL_PAGEFILE: AtomicU64 = AtomicU64::new(0);
+static LAST_TOTAL_PAGEFILE: AtomicU64 = AtomicU64::new(0);
 static LAST_POLL_FRAME: AtomicU64 = AtomicU64::new(0);
 static TRIM_EVENTS_TOTAL: AtomicU64 = AtomicU64::new(0);
 
@@ -407,12 +409,37 @@ pub fn diag_pressure_budget_bytes() -> u64 {
 }
 
 /// Pure pressure classification with hysteresis thresholds (percent of effective VRAM budget,
-/// available physical RAM, and DXGI NonLocal SysRAM).
+/// available physical RAM, available OS pagefile/commit headroom, and DXGI NonLocal SysRAM).
+#[cfg(test)]
 pub fn classify_pressure(
     local_usage: u64,
     local_budget: u64,
     nonlocal_usage: u64,
     avail_phys: u64,
+    diag_budget_cap: u64,
+    prev: PressureLevel,
+) -> PressureLevel {
+    classify_pressure_with_commit(
+        local_usage,
+        local_budget,
+        nonlocal_usage,
+        avail_phys,
+        0,
+        diag_budget_cap,
+        prev,
+    )
+}
+
+/// Pure pressure classification including OS available commit (`avail_pagefile`, `0` = unknown).
+/// On 16 GiB PCs where `avail_pagefile` dips below 2.0 / 1.5 / 1.0 GiB before Windows expands
+/// `pagefile.sys` (or under a fixed pagefile), proactively elevates pressure so native warm/idle
+/// caches and background PSO prewarm shed commit well before hitting the hard RAM breaker.
+pub fn classify_pressure_with_commit(
+    local_usage: u64,
+    local_budget: u64,
+    nonlocal_usage: u64,
+    avail_phys: u64,
+    avail_pagefile: u64,
     diag_budget_cap: u64,
     prev: PressureLevel,
 ) -> PressureLevel {
@@ -424,12 +451,12 @@ pub fn classify_pressure(
     };
 
     // Upgrade thresholds:
-    //   Critical: VRAM >= 97% OR avail_phys < 1024 MiB
-    //   High:     VRAM >= 90% OR avail_phys < 1800 MiB
+    //   Critical: VRAM >= 97% OR avail_phys < 1024 MiB OR avail_pagefile < 1024 MiB
+    //   High:     VRAM >= 90% OR avail_phys < 1800 MiB OR avail_pagefile < 1536 MiB
     //             OR (VRAM >= 82% AND nonlocal >= 2048 MiB)
     //             OR (avail_phys < 4096 MiB AND nonlocal >= 2816 MiB)
     //             OR nonlocal >= 5120 MiB
-    //   Moderate: VRAM >= 80% OR avail_phys < 3072 MiB
+    //   Moderate: VRAM >= 80% OR avail_phys < 3072 MiB OR avail_pagefile < 2048 MiB
     //             OR (VRAM >= 75% AND nonlocal >= 1600 MiB)
     //             OR (avail_phys < 4608 MiB AND nonlocal >= 2560 MiB)
     //             OR nonlocal >= 4096 MiB
@@ -438,10 +465,14 @@ pub fn classify_pressure(
     // 16 GiB RAM PCs while preventing false-positive NORMAL -> MODERATE heap-wipe flapping on
     // 32 GiB RAM + 16 GiB VRAM PCs during heavy city streaming (~5.8 GiB free RAM, ~60% VRAM,
     // ~2.26 GiB NonLocal).
-    let raw = if vram_pct >= 97 || (avail_phys > 0 && avail_phys < 1024 * MIB) {
+    let raw = if vram_pct >= 97
+        || (avail_phys > 0 && avail_phys < 1024 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 1024 * MIB)
+    {
         PressureLevel::Critical
     } else if vram_pct >= 90
         || (avail_phys > 0 && avail_phys < 1800 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 1536 * MIB)
         || (vram_pct >= 82 && nonlocal_usage >= 2048 * MIB)
         || (avail_phys > 0 && avail_phys < 4096 * MIB && nonlocal_usage >= 2816 * MIB)
         || nonlocal_usage >= 5120 * MIB
@@ -449,6 +480,7 @@ pub fn classify_pressure(
         PressureLevel::High
     } else if vram_pct >= 80
         || (avail_phys > 0 && avail_phys < 3072 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 2048 * MIB)
         || (vram_pct >= 75 && nonlocal_usage >= 1600 * MIB)
         || (avail_phys > 0 && avail_phys < 4608 * MIB && nonlocal_usage >= 2560 * MIB)
         || nonlocal_usage >= 4096 * MIB
@@ -462,15 +494,19 @@ pub fn classify_pressure(
         return raw;
     }
 
-    // Hysteresis band (-4% VRAM / +256..512 MiB RAM / -256..512 MiB NonLocal) prevents border thrash.
-    let hold_critical = vram_pct >= 93 || (avail_phys > 0 && avail_phys < 1280 * MIB);
+    // Hysteresis band (-4% VRAM / +256..512 MiB RAM / +256 MiB commit / -256..512 MiB NonLocal).
+    let hold_critical = vram_pct >= 93
+        || (avail_phys > 0 && avail_phys < 1280 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 1280 * MIB);
     let hold_high = vram_pct >= 86
         || (avail_phys > 0 && avail_phys < 2048 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 1792 * MIB)
         || (vram_pct >= 78 && nonlocal_usage >= 1792 * MIB)
         || (avail_phys > 0 && avail_phys < 4608 * MIB && nonlocal_usage >= 2560 * MIB)
         || nonlocal_usage >= 4608 * MIB;
     let hold_moderate = vram_pct >= 76
         || (avail_phys > 0 && avail_phys < 3328 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 2304 * MIB)
         || (vram_pct >= 71 && nonlocal_usage >= 1344 * MIB)
         || (avail_phys > 0 && avail_phys < 5120 * MIB && nonlocal_usage >= 2304 * MIB)
         || nonlocal_usage >= 3584 * MIB;
@@ -502,13 +538,18 @@ pub fn pso_lru_effective_cap(base_cap: usize, user_overridden: bool) -> usize {
 }
 
 #[inline]
-fn query_os_phys_mem() -> (u64, u64) {
+fn query_os_mem() -> (u64, u64, u64, u64) {
     let mut ms: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
-        (ms.ullAvailPhys, ms.ullTotalPhys)
+        (
+            ms.ullAvailPhys,
+            ms.ullTotalPhys,
+            ms.ullAvailPageFile,
+            ms.ullTotalPageFile,
+        )
     } else {
-        (0, 0)
+        (0, 0, 0, 0)
     }
 }
 
@@ -594,15 +635,21 @@ pub fn poll_and_trim(frame: u64) {
             LAST_NONLOCAL_BUDGET.store(nl_budget, Ordering::Relaxed);
         }
     }
-    let (avail_phys, total_phys) = query_os_phys_mem();
+    let (avail_phys, total_phys, avail_pf, total_pf) = query_os_mem();
     if total_phys > 0 {
         LAST_AVAIL_PHYS.store(avail_phys, Ordering::Relaxed);
         LAST_TOTAL_PHYS.store(total_phys, Ordering::Relaxed);
     }
+    if total_pf > 0 {
+        LAST_AVAIL_PAGEFILE.store(avail_pf, Ordering::Relaxed);
+        LAST_TOTAL_PAGEFILE.store(total_pf, Ordering::Relaxed);
+    }
 
     let prev = level();
     let diag_cap = diag_pressure_budget_bytes();
-    let cand = classify_pressure(loc_usage, loc_budget, nl_usage, avail_phys, diag_cap, prev);
+    let cand = classify_pressure_with_commit(
+        loc_usage, loc_budget, nl_usage, avail_phys, avail_pf, diag_cap, prev,
+    );
     let eff_b = effective_vram_budget(loc_budget, diag_cap);
     let vram_tight = eff_b > 0 && loc_usage.saturating_mul(100) / eff_b >= 75;
     let mut up_s = UPGRADE_MODERATE_STREAK.load(Ordering::Relaxed);
@@ -614,7 +661,7 @@ pub fn poll_and_trim(frame: u64) {
     if next != prev {
         CURRENT_LEVEL.store(next as u8, Ordering::Release);
         safety::log_line(&format!(
-            "MEM_PRESSURE transition: {} -> {} at frame #{frame} | vram_local={:.1}/{:.1}MiB (eff_budget={:.1}MiB) nonlocal={:.1}MiB avail_ram={:.1}/{:.1}MiB",
+            "MEM_PRESSURE transition: {} -> {} at frame #{frame} | vram_local={:.1}/{:.1}MiB (eff_budget={:.1}MiB) nonlocal={:.1}MiB avail_ram={:.1}/{:.1}MiB avail_pf={:.1}/{:.1}MiB",
             prev.as_str(),
             next.as_str(),
             loc_usage as f64 / MIB as f64,
@@ -623,6 +670,8 @@ pub fn poll_and_trim(frame: u64) {
             nl_usage as f64 / MIB as f64,
             avail_phys as f64 / MIB as f64,
             total_phys as f64 / MIB as f64,
+            avail_pf as f64 / MIB as f64,
+            total_pf as f64 / MIB as f64,
         ));
     }
 
@@ -721,7 +770,7 @@ pub fn live_snapshot() -> LiveMemLedgerSnapshot {
             nl_b = nl.Budget;
         }
     }
-    let (avail_p, total_p) = query_os_phys_mem();
+    let (avail_p, total_p, _, _) = query_os_mem();
     let (ws_mb, peak_ws_mb, commit_mb, peak_commit_mb) = safety::process_memory_mib();
 
     let mut vm_st = vmem::NativeVmemStats::default();
@@ -1071,6 +1120,34 @@ mod tests {
         assert_eq!(
             classify_pressure(4_000 * MIB, b16, 4_700 * MIB, ok_ram, 0, PressureLevel::High),
             PressureLevel::High
+        );
+        // Tight OS commit headroom (`avail_pagefile`) elevates pressure even with plenty of free RAM
+        // (16 GiB player PC at 5.23 GiB free RAM & 1.39 GiB AvailPageFile -> High -> trims caches),
+        // while roomy 32 GiB commit (20+ GiB free pagefile) stays strictly Normal.
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 20_000 * MIB, 0, PressureLevel::Normal),
+            PressureLevel::Normal
+        );
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 1_900 * MIB, 0, PressureLevel::Normal),
+            PressureLevel::Moderate
+        );
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 1_423 * MIB, 0, PressureLevel::Normal),
+            PressureLevel::High
+        );
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 900 * MIB, 0, PressureLevel::High),
+            PressureLevel::Critical
+        );
+        // Hysteresis drops cleanly back to Normal once Windows auto-expands pagefile >= 2.3 GiB.
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 2_200 * MIB, 0, PressureLevel::Moderate),
+            PressureLevel::Moderate
+        );
+        assert_eq!(
+            classify_pressure_with_commit(3_000 * MIB, b8, 600 * MIB, 5_350 * MIB, 2_400 * MIB, 0, PressureLevel::Moderate),
+            PressureLevel::Normal
         );
     }
 

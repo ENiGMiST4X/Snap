@@ -91,17 +91,50 @@ struct ProcessMemoryCountersEx {
 }
 
 const JOB_MEMORY_LIMIT_BYTES: usize = 32usize * 1024 * 1024 * 1024;
-const MIN_AVAIL_PAGEFILE_BYTES: u64 = 2u64 * 1024 * 1024 * 1024;
+const TIGHT_PAGEFILE_WARN_BYTES: u64 = 1536u64 * 1024 * 1024;
+const MIN_AVAIL_PAGEFILE_EMERGENCY_BYTES: u64 = 512u64 * 1024 * 1024;
+const MIN_AVAIL_PAGEFILE_CRITICAL_BYTES: u64 = 256u64 * 1024 * 1024;
 const COMFORTABLE_PAGEFILE_BYTES: u64 = 4u64 * 1024 * 1024 * 1024;
 const LOW_PHYS_EMERGENCY_BYTES: u64 = 256u64 * 1024 * 1024;
 const LOW_PHYS_DEEP_EMERGENCY_BYTES: u64 = 128u64 * 1024 * 1024;
+
+/// Evaluates host commit/pagefile exhaustion while giving Windows Memory Manager time to
+/// auto-expand a system-managed `pagefile.sys` on 16 GiB PCs (where `ullAvailPageFile` only
+/// reflects the *current* commit limit and routinely dips to ~1.0–1.5 GiB right before Windows
+/// grows the pagefile, even with >5 GiB free physical RAM):
+/// - Critical tier (`< 256 MiB` available commit): trips after `1.5 s` (`3` ticks @ 500 ms).
+/// - Sustained emergency tier (`< 512 MiB` available commit): trips after `4.0 s` (`8` ticks @ 500 ms),
+///   proving Windows could not expand the pagefile (e.g. small fixed pagefile or full system drive).
+/// - `>= 512 MiB` available commit: never trips (pressure monitor & PSO prewarm throttle handle
+///   headroom between `512 MiB` and `2.0 GiB` gracefully without killing the game).
+pub(crate) fn eval_pagefile_emergency(
+    avail_pagefile: u64,
+    total_pagefile: u64,
+    prev_low_streak: u32,
+    prev_crit_streak: u32,
+) -> (u32, u32, bool) {
+    if total_pagefile == 0 {
+        return (0, 0, false);
+    }
+    let next_low = if avail_pagefile < MIN_AVAIL_PAGEFILE_EMERGENCY_BYTES {
+        prev_low_streak.saturating_add(1)
+    } else {
+        0
+    };
+    let next_crit = if avail_pagefile < MIN_AVAIL_PAGEFILE_CRITICAL_BYTES {
+        prev_crit_streak.saturating_add(1)
+    } else {
+        0
+    };
+    (next_low, next_crit, next_crit >= 3 || next_low >= 8)
+}
 
 /// Evaluates physical RAM emergency floor while taking available pagefile headroom into account:
 /// - When pagefile headroom is tight (`< 4 GiB`), keep strict `< 256 MiB` for `2.0 s` (`4` ticks @ 500 ms).
 /// - When pagefile headroom is abundant (`>= 4 GiB`, e.g. 32 GB host with 48 GiB free pagefile),
 ///   allow Windows Memory Manager to page out idle apps during transient dips and only trip on
 ///   sustained deep physical exhaustion (`< 128 MiB` for `4.0 s` = `8` ticks @ 500 ms).
-/// Note: `AvailPageFile < 2 GiB` still trips immediately on every check regardless of this helper.
+/// Commit/pagefile exhaustion is evaluated separately by `eval_pagefile_emergency`.
 pub(crate) fn eval_phys_ram_emergency(
     avail_phys: u64,
     avail_pagefile: u64,
@@ -2117,6 +2150,9 @@ fn spawn_watchdog_thread() {
             let start = *START_TIME.get_or_init(Instant::now);
             let tick = AtomicU32::new(0);
             let low_phys_streak = AtomicU32::new(0);
+            let low_pf_streak = AtomicU32::new(0);
+            let crit_pf_streak = AtomicU32::new(0);
+            let mut last_pf_warn_ms: u64 = 0;
             let mut last_slow_log_frame: u64 = 0;
             let mut last_slow_log_ms: u64 = 0;
             loop {
@@ -2448,7 +2484,27 @@ fn spawn_watchdog_thread() {
                     if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
                         let explicit_trip = explicit_min_free_ram_bytes()
                             .is_some_and(|floor| ms.ullAvailPhys < floor);
-                        let low_pf = ms.ullAvailPageFile < MIN_AVAIL_PAGEFILE_BYTES;
+                        let (next_pf_low, next_pf_crit, pf_trip) = eval_pagefile_emergency(
+                            ms.ullAvailPageFile,
+                            ms.ullTotalPageFile,
+                            low_pf_streak.load(Ordering::Relaxed),
+                            crit_pf_streak.load(Ordering::Relaxed),
+                        );
+                        low_pf_streak.store(next_pf_low, Ordering::Relaxed);
+                        crit_pf_streak.store(next_pf_crit, Ordering::Relaxed);
+                        if ms.ullTotalPageFile > 0
+                            && ms.ullAvailPageFile < TIGHT_PAGEFILE_WARN_BYTES
+                            && (last_pf_warn_ms == 0
+                                || now_ms.saturating_sub(last_pf_warn_ms) >= 10_000)
+                        {
+                            last_pf_warn_ms = now_ms.max(1);
+                            log_line(&format!(
+                                "WARN: host commit headroom tight: AvailPageFile={:.2}/{:.2} GiB AvailPhys={:.2} GiB pf_streak=({next_pf_low}/{next_pf_crit}) — waiting for Windows pagefile expansion / native trim (hard floor: <512 MiB x 4.0s or <256 MiB x 1.5s)",
+                                ms.ullAvailPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
+                                ms.ullTotalPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
+                                ms.ullAvailPhys as f64 / (1024.0 * 1024.0 * 1024.0),
+                            ));
+                        }
                         let prev_streak = low_phys_streak.load(Ordering::Relaxed);
                         let (next_streak, phys_trip) = eval_phys_ram_emergency(
                             ms.ullAvailPhys,
@@ -2456,15 +2512,16 @@ fn spawn_watchdog_thread() {
                             prev_streak,
                         );
                         low_phys_streak.store(next_streak, Ordering::Relaxed);
-                        if explicit_trip || low_pf || phys_trip {
+                        if explicit_trip || pf_trip || phys_trip {
                             SUBMISSION_FROZEN.store(true, Ordering::SeqCst);
                             release_oom_ballast();
                             let _ = crate::pipeline::flush_disk_cache_bounded_ram_safe(Duration::from_millis(250));
                             let (ws, pws, cm, pcm) = process_memory_mib();
                             log_fatal_nonblocking(&format!(
-                                "FATAL RAM BREAKER [NO_CAP_COUNT]: AvailPhys={:.2} GiB AvailPageFile={:.2} GiB streak={next_streak} (ws={ws:.1}M peak_ws={pws:.1}M commit={cm:.1}M peak_commit={pcm:.1}M) — terminating",
+                                "FATAL RAM BREAKER [NO_CAP_COUNT]: AvailPhys={:.2} GiB AvailPageFile={:.2}/{:.2} GiB phys_streak={next_streak} pf_streak=({next_pf_low}/{next_pf_crit}) (ws={ws:.1}M peak_ws={pws:.1}M commit={cm:.1}M peak_commit={pcm:.1}M) — terminating",
                                 ms.ullAvailPhys as f64 / (1024.0 * 1024.0 * 1024.0),
-                                ms.ullAvailPageFile as f64 / (1024.0 * 1024.0 * 1024.0)
+                                ms.ullAvailPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
+                                ms.ullTotalPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
                             ));
                             crate::diag_hair_tick::flush_on_watchdog_abort("host_ram_breaker exit=0xdead0001");
                             crate::blackbox::capture_exit_scene(
@@ -2715,6 +2772,8 @@ fn spawn_prewarm_watchdog() {
         .spawn(move || {
             let start = *START_TIME.get_or_init(Instant::now);
             let mut low_phys_streak = 0u32;
+            let mut low_pf_streak = 0u32;
+            let mut crit_pf_streak = 0u32;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 if WATCHDOG_EXITING.load(Ordering::Acquire) {
@@ -2734,7 +2793,14 @@ fn spawn_prewarm_watchdog() {
                 let mut ms: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
                 ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
                 if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
-                    let pf_trip = ms.ullAvailPageFile < MIN_AVAIL_PAGEFILE_BYTES;
+                    let (next_pf_low, next_pf_crit, pf_trip) = eval_pagefile_emergency(
+                        ms.ullAvailPageFile,
+                        ms.ullTotalPageFile,
+                        low_pf_streak,
+                        crit_pf_streak,
+                    );
+                    low_pf_streak = next_pf_low;
+                    crit_pf_streak = next_pf_crit;
                     let explicit_trip = explicit_floor.is_some_and(|f| ms.ullAvailPhys < f);
                     let (next_streak, phys_trip) = eval_phys_ram_emergency(
                         ms.ullAvailPhys,
@@ -2747,9 +2813,10 @@ fn spawn_prewarm_watchdog() {
                         release_oom_ballast();
                         let (ws, pws, cm, pcm) = process_memory_mib();
                         log_fatal_nonblocking(&format!(
-                            "FATAL PREWARM RAM BREAKER [NO_CAP_COUNT]: AvailPhys={:.2} GiB AvailPageFile={:.2} GiB streak={low_phys_streak} (ws={ws:.1}M peak_ws={pws:.1}M commit={cm:.1}M peak_commit={pcm:.1}M) — terminating prewarm",
+                            "FATAL PREWARM RAM BREAKER [NO_CAP_COUNT]: AvailPhys={:.2} GiB AvailPageFile={:.2}/{:.2} GiB phys_streak={low_phys_streak} pf_streak=({low_pf_streak}/{crit_pf_streak}) (ws={ws:.1}M peak_ws={pws:.1}M commit={cm:.1}M peak_commit={pcm:.1}M) — terminating prewarm",
                             ms.ullAvailPhys as f64 / (1024.0 * 1024.0 * 1024.0),
                             ms.ullAvailPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
+                            ms.ullTotalPageFile as f64 / (1024.0 * 1024.0 * 1024.0),
                         ));
                         crate::blackbox::capture_exit_scene(
                             "prewarm_ram_breaker",
@@ -2974,7 +3041,8 @@ pub fn early_init() {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadingWatchdogDecision, eval_loading_watchdog, eval_phys_ram_emergency,
+        LoadingWatchdogDecision, eval_loading_watchdog, eval_pagefile_emergency,
+        eval_phys_ram_emergency,
         note_pso_fg_compile, pso_fg_since_present_snapshot, queue_has_pending_work,
     };
 
@@ -3131,6 +3199,62 @@ mod tests {
         // Abundant pagefile (>= 4 GiB): < 128 MiB trips at streak 8 (4.0s).
         assert_eq!(eval_phys_ram_emergency(100 * mib, 48 * gib, 6), (7, false));
         assert_eq!(eval_phys_ram_emergency(100 * mib, 48 * gib, 7), (8, true));
+    }
+
+    #[test]
+    fn pagefile_emergency_allows_windows_autogrow_and_trips_on_real_exhaustion() {
+        let gib = 1024u64 * 1024 * 1024;
+        let mib = 1024u64 * 1024;
+        let total_pf_16g = 24 * gib;
+
+        // Exact player crash reproduction (16 GB RAM, 5.23 GiB free phys, 1.39 GiB free commit
+        // right before Windows auto-expands pagefile.sys): MUST NOT trip even across 100 ticks.
+        let (mut low, mut crit) = (0u32, 0u32);
+        for _ in 0..100 {
+            let (nl, nc, trip) = eval_pagefile_emergency(1423 * mib, total_pf_16g, low, crit);
+            assert!(!trip);
+            assert_eq!((nl, nc), (0, 0));
+            low = nl;
+            crit = nc;
+        }
+        // Transient dip to 384 MiB during Windows pagefile expansion (5 ticks = 2.5s), then recovery.
+        for expected in 1..=5 {
+            let (nl, nc, trip) = eval_pagefile_emergency(384 * mib, total_pf_16g, low, crit);
+            assert_eq!((nl, nc, trip), (expected, 0, false));
+            low = nl;
+            crit = nc;
+        }
+        assert_eq!(
+            eval_pagefile_emergency(2 * gib, 32 * gib, low, crit),
+            (0, 0, false)
+        );
+        // Sustained fixed-pagefile exhaustion (< 512 MiB for 4.0s = 8 ticks @ 500ms) MUST trip.
+        low = 0;
+        crit = 0;
+        for tick in 1..=8 {
+            let (nl, nc, trip) = eval_pagefile_emergency(400 * mib, total_pf_16g, low, crit);
+            assert_eq!((nl, nc, trip), (tick, 0, tick == 8));
+            low = nl;
+            crit = nc;
+        }
+        // Critical commit exhaustion (< 256 MiB for 1.5s = 3 ticks @ 500ms) MUST trip fast,
+        // while surviving a 2-tick (1.0s) transient allocation spike.
+        low = 0;
+        crit = 0;
+        assert_eq!(
+            eval_pagefile_emergency(200 * mib, total_pf_16g, low, crit),
+            (1, 1, false)
+        );
+        assert_eq!(
+            eval_pagefile_emergency(200 * mib, total_pf_16g, 1, 1),
+            (2, 2, false)
+        );
+        assert_eq!(
+            eval_pagefile_emergency(200 * mib, total_pf_16g, 2, 2),
+            (3, 3, true)
+        );
+        // Zero total_pagefile (failed/unpopulated struct) must not spuriously trip.
+        assert_eq!(eval_pagefile_emergency(0, 0, 7, 2), (0, 0, false));
     }
 
     #[test]

@@ -5286,10 +5286,11 @@ impl DynPreloadRunner {
                 continue;
             };
 
-            // RAM & memory-pressure guard every 16 preloaded items.
+            // RAM, OS commit/pagefile & memory-pressure guard every 16 preloaded items.
             if (step_processed & 0xF) == 0 {
-                let av = query_avail_phys_bytes();
-                let low_ram = av > 0 && av < 1536 * 1024 * 1024;
+                let (av_phys, av_pf) = query_os_avail_mem_bytes();
+                let low_ram = (av_phys > 0 && av_phys < 1536 * 1024 * 1024)
+                    || (av_pf > 0 && av_pf < 1536 * 1024 * 1024);
                 let high_p =
                     crate::mem_pressure::level() >= crate::mem_pressure::PressureLevel::High;
                 if low_ram || high_p {
@@ -5576,16 +5577,16 @@ pub(crate) fn resolve_in_process_hot_threads(cpus: usize, avail_phys_bytes: u64)
     }
 }
 
-fn query_avail_phys_bytes() -> u64 {
+fn query_os_avail_mem_bytes() -> (u64, u64) {
     let mut ms: windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX =
         unsafe { std::mem::zeroed() };
     ms.dwLength =
         std::mem::size_of::<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX>() as u32;
     if unsafe { windows_sys::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut ms) } != 0
     {
-        ms.ullAvailPhys
+        (ms.ullAvailPhys, ms.ullAvailPageFile)
     } else {
-        0
+        (0, 0)
     }
 }
 
@@ -5688,12 +5689,19 @@ fn hot_prewarm_pool() -> Option<&'static Arc<HotPrewarmPool>> {
             let cpus = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(4);
-            let avail_phys = query_avail_phys_bytes();
-            let n_workers = resolve_in_process_hot_threads(cpus, avail_phys);
+            let (avail_phys, avail_pf) = query_os_avail_mem_bytes();
+            const GIB: u64 = 1024 * 1024 * 1024;
+            let mut n_workers = resolve_in_process_hot_threads(cpus, avail_phys);
+            if avail_pf > 0 && avail_pf < 2 * GIB {
+                n_workers = 0;
+            } else if avail_pf > 0 && avail_pf < 4 * GIB {
+                n_workers = n_workers.min(1);
+            }
             if n_workers == 0 {
                 safety::log_line(&format!(
-                    "PSO_HOT_PREWARM: skipped (low AvailPhys={:.2} GiB < 4.0 GiB)",
-                    avail_phys as f64 / (1024.0 * 1024.0 * 1024.0)
+                    "PSO_HOT_PREWARM: skipped (low AvailPhys={:.2} GiB or AvailPageFile={:.2} GiB)",
+                    avail_phys as f64 / (1024.0 * 1024.0 * 1024.0),
+                    avail_pf as f64 / (1024.0 * 1024.0 * 1024.0),
                 ));
                 return None;
             }
@@ -5721,8 +5729,9 @@ fn hot_prewarm_pool() -> Option<&'static Arc<HotPrewarmPool>> {
             });
             HOT_PREWARM_WORKERS_STARTED.store(n_workers as u32, Ordering::Release);
             safety::log_line(&format!(
-                "PSO_HOT_PREWARM armed: workers={n_workers} cap={cap} tier2_cap={tier2_cap} avail_phys={:.2}GiB seed_rage={} local_hot={} seed_hot={} heavy={} large_cs_min={}B",
+                "PSO_HOT_PREWARM armed: workers={n_workers} cap={cap} tier2_cap={tier2_cap} avail_phys={:.2}GiB avail_pf={:.2}GiB seed_rage={} local_hot={} seed_hot={} heavy={} large_cs_min={}B",
                 avail_phys as f64 / (1024.0 * 1024.0 * 1024.0),
+                avail_pf as f64 / (1024.0 * 1024.0 * 1024.0),
                 crate::pso_heavy_keys::HOT_PSO_RAGE_HASHES.len(),
                 sets.local_keys.len(),
                 sets.seed_keys.len(),
@@ -5845,19 +5854,36 @@ fn hot_prewarm_pool() -> Option<&'static Arc<HotPrewarmPool>> {
                             };
                             idle_ticks = 0;
 
-                            // RAM & memory-pressure guard every 16 items.
+                            // RAM, OS commit/pagefile & memory-pressure guard every 16 items.
+                            // Pauses pre-anchor without dropping `bp_id` so Windows can expand
+                            // `pagefile.sys` on 16 GiB PCs and prewarm resumes with zero lost PSOs.
                             if (processed & 0xF) == 0 {
-                                let av = query_avail_phys_bytes();
-                                let low_ram = av > 0 && av < 1536 * 1024 * 1024;
-                                let high_p = crate::mem_pressure::level()
-                                    >= crate::mem_pressure::PressureLevel::High;
-                                if low_ram || high_p {
-                                    HOT_PREWARM_PAUSED_RAM.fetch_add(1, Ordering::Relaxed);
-                                    if in_world {
+                                let mut paused_once = false;
+                                loop {
+                                    let (av_phys, av_pf) = query_os_avail_mem_bytes();
+                                    let low_ram = (av_phys > 0 && av_phys < 1536 * 1024 * 1024)
+                                        || (av_pf > 0 && av_pf < 1536 * 1024 * 1024);
+                                    let high_p = crate::mem_pressure::level()
+                                        >= crate::mem_pressure::PressureLevel::High;
+                                    if !(low_ram || high_p) {
+                                        break;
+                                    }
+                                    if !paused_once {
+                                        HOT_PREWARM_PAUSED_RAM.fetch_add(1, Ordering::Relaxed);
+                                        paused_once = true;
+                                    }
+                                    if safety::is_submission_frozen()
+                                        || crate::present::world_anchor_reached()
+                                    {
                                         break;
                                     }
                                     std::thread::sleep(Duration::from_millis(250));
-                                    continue;
+                                }
+                                if safety::is_submission_frozen() {
+                                    break;
+                                }
+                                if paused_once && crate::present::world_anchor_reached() {
+                                    break;
                                 }
                             }
                             // True foreground yield: never storm the driver's internal PipelineLibrary

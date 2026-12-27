@@ -702,6 +702,13 @@ namespace GTA6Launcher
                     && za.GetEntry("marks/session_20261223_160000/mark_001_t10.0s_f100/clip.mp4") != null,
                     "core_feedback_packs_f9_media_and_pass_top_entries");
             }
+
+            string oomMsg = LauncherForm.FormatGameExitErrorStatic(unchecked((int)0xDEAD0001u));
+            Assert(oomMsg.Contains("0xDEAD0001") && oomMsg.Contains("页面文件") && oomMsg.Contains("自动管理"),
+                "core_exit_0xdead0001_actionable_pagefile_guidance");
+            string otherMsg = LauncherForm.FormatGameExitErrorStatic(unchecked((int)0xC0000005u));
+            Assert(otherMsg.Contains("0xC0000005") && !otherMsg.Contains("页面文件"),
+                "core_exit_other_code_generic_message");
         }
 
         private static string outcomeOrTag(string msg) {

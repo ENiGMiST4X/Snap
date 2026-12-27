@@ -6581,8 +6581,17 @@ namespace GTA6Launcher {
             AppendLog(string.Format("=== 游戏已退出，退出码={0} ({1}) | CPU版本={2} | 本次崩溃转储={3} ===",
                 hexCode, exitCode, GetCpuProfile(), newDumps));
             if (exitCode != 0) {
-                ShowError(string.Format("游戏异常退出（退出码 {0}）。请先不要重启，直接点击“导出日志”并将生成的压缩包发回排查。", hexCode));
+                ShowError(FormatGameExitErrorStatic(exitCode));
             }
+        }
+
+        internal static string FormatGameExitErrorStatic(int exitCode) {
+            uint ucode = unchecked((uint)exitCode);
+            string hexCode = string.Format("0x{0:X8}", ucode);
+            if (ucode == 0xDEAD0001u) {
+                return "游戏因系统可用内存或虚拟内存（页面文件）持续严重不足触发安全保护退出（退出码 0xDEAD0001）。\n\n建议排查：\n1. 关闭浏览器、录像软件等高内存后台程序后重试；\n2. 打开 Windows「系统属性 → 高级 → 性能设置 → 高级 → 虚拟内存」，勾选“自动管理所有驱动器的分页文件大小”（或将页面文件设为 ≥ 24 GB），并确保系统盘留足剩余空间；\n3. 若仍复现，请点击“导出日志”并将生成的压缩包发回排查。";
+            }
+            return string.Format("游戏异常退出（退出码 {0}）。请先不要重启，直接点击“导出日志”并将生成的压缩包发回排查。", hexCode);
         }
 
         private static void DetectDesktopSize(out int width, out int height) {
