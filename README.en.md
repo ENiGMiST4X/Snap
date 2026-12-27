@@ -28,6 +28,30 @@ This is the complete open-source repository for `doomsday` (a native Windows / D
 
 ---
 
+## Showcase (native PC quality, beyond console presets)
+
+- All in-game captures below are **native PC renders at 2560×1440 on an AMD RX 9070 16 GB**, tuned per item in the native Graphics Settings UI (including PC-exclusive options beyond console presets: Far Heightmap Shadows `0–100`, Anisotropic Filtering `16×`, Ray-Traced Local Shadows, Ray-Traced Sun Shadows `8 RPP`, and AMD FSR 4 upscaling / frame generation); the top bar is the built-in performance OSD.
+- The in-game Graphics Settings UI exposes **87 individually tunable settings**; items marked "Requires restart" take effect on the next launch.
+- These screenshots are provided solely to demonstrate native PC rendering and settings; this repository still contains **zero original game files, copyrighted assets, or keys**.
+
+### In-Game Captures (2560×1440, 0.0.18)
+
+![In-game capture — Wooden deck & character (2560×1440, OSD 48 fps, GPU 99%)](docs/media/showcase/ingame_1440p_deck.webp)
+
+![In-game capture — Waterfront house & palms (2560×1440, OSD 43 fps)](docs/media/showcase/ingame_1440p_waterfront.webp)
+
+![In-game capture — Gravel road & pickup truck (2560×1440, OSD 58 fps)](docs/media/showcase/ingame_1440p_gravel.webp)
+
+### In-Game Graphics Settings UI (87 Per-Item Controls, 0.0.18)
+
+![Graphics settings — Upscaling (detected AMD FSR 4 4.1.2) / Render Scale / Frame Generation / Anti-Aliasing Quality](docs/media/showcase/settings_upscale_framegen.webp)
+
+![Graphics settings — RT Sun Shadows (High 8 RPP) / RT Local Shadows (High) / RT Geometry Detail](docs/media/showcase/settings_rt_local_shadows.webp)
+
+![Graphics settings — Far Heightmap Shadows 100 / Screen-Space Contact Shadows / Grass Shadows / Alpha Shadows](docs/media/showcase/settings_far_height_shadows.webp)
+
+---
+
 ## Release Notes (`0.0.18d`)
 
 ### doomsday 0.0.18d Runtime FSR / Frame Generation Auto-Detection Update (Based on 0.0.18c, Zero Re-Cook / Zero Prewarm)

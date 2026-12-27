@@ -28,6 +28,30 @@
 
 ---
 
+## 画质展示（PC 原生，高于主机档位）
+
+- 实机截图为本机 **AMD RX 9070 16 GB、2560×1440**、画质设置页逐项调整后的 **PC 原生画面**（含主机档没有的 PC 专属选项：远景高度图阴影 `0–100`、各向异性过滤 `16×`、光追局部阴影、光追太阳阴影 `8 RPP`、AMD FSR 4 超分/帧生成等）；画面上方 OSD 为游戏内性能监控。
+- 游戏内「画质设置」页共 **87 项**逐项可调；标注「需重启游戏」的条目修改一次、重启后即生效。
+- 以下截图仅用于展示 PC 原生渲染与设置页效果，本仓库仍**不包含任何游戏原始文件、版权资产或密钥**。
+
+### 实机画面（2560×1440，0.0.18）
+
+![实机画面 — 木栈道与人物（2560×1440，OSD 48 fps、GPU 99%）](docs/media/showcase/ingame_1440p_deck.webp)
+
+![实机画面 — 水边建筑与棕榈（2560×1440，OSD 43 fps）](docs/media/showcase/ingame_1440p_waterfront.webp)
+
+![实机画面 — 碎石地面与皮卡（2560×1440，OSD 58 fps）](docs/media/showcase/ingame_1440p_gravel.webp)
+
+### 游戏内「画质设置」页（87 项逐项可调，0.0.18）
+
+![画质设置页 — 超分辨率（已识别 AMD FSR 4 4.1.2）/ 渲染比例 / 帧生成 / 抗锯齿质量](docs/media/showcase/settings_upscale_framegen.webp)
+
+![画质设置页 — 光追太阳阴影（高 8 RPP）/ 光追局部阴影（高）/ 光追几何细节](docs/media/showcase/settings_rt_local_shadows.webp)
+
+![画质设置页 — 远景高度图阴影 100 / 屏幕空间接触阴影 / 草地阴影 / 半透明阴影](docs/media/showcase/settings_far_height_shadows.webp)
+
+---
+
 ## 更新公告（`0.0.18d`）
 
 ### doomsday 0.0.18d 超分与帧生成版本自动识别更新（基于 0.0.18c，零重译免预热）
