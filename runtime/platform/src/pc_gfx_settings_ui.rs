@@ -35,8 +35,8 @@ use crate::pc_log;
 pub const CAT_DISPLAY_SETTING: u32 = 0x8cb1_18f1;
 pub const CAT_GRAPHICS_SETTING: u32 = 0x7a62_ca2d;
 
-pub const RADIO_GRP_GFX_SUBPAGE: u32 = 10;
-pub const RADIO_GRP_GFX_ACTION: u32 = 11;
+pub const RADIO_GRP_GFX_SUBPAGE: u32 = 20;
+pub const RADIO_GRP_GFX_ACTION: u32 = 21;
 
 pub const GFX_HASH_NS_MIN: u32 = 0x7F0A_0000;
 pub const GFX_HASH_NS_MAX: u32 = 0x7F0F_FFFF;

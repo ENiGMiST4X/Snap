@@ -4,7 +4,7 @@
 
 > **项目定位**：`doomsday` 是一个正在进行的 **Windows 原生 D3D12 移植**。我们不使用运行时兼容层/翻译器，也不 hook 引擎函数——在**构建期**把游戏 EXE 重链接为原生程序、用原生 D3D12 平台层整体替换主机图形平台层，并用自研**离线着色器编译器**把 Xbox GFX10 着色器翻译为 SM 6.6 DXIL（Wave64 + Wave32 双目标）。运行时不转发、不翻译、不模拟。
 >
-> **当前状态（`0.0.18a`）**：基于 `0.0.18` 的紧急闪退热修（修复 16 GB 内存电脑启动 ~5.6 s 因 `AvailPageFile < 2 GiB` 无宽限熔断误杀 `0xDEAD0001`，零重译免预热）。可安装、可进入 3D 自由漫游、主线任务与驾驶；`0.0.18` 合入全部 7 支特性与修复分支：① **游戏内原生「显示设置 / 画质设置」页**（逐项画质可调、15 秒回滚确认、实时 DXGI 显存条、精简/详细 OSD）、**AMD FSR 3.1+ 超分**（可调渲染比例/锐化，默认 TAA2 1:1 不变）与 **AMD FSR 3 帧生成**（显式派发，默认关闭 0 DLL 加载，4K 独立 UI RT，随包内置官方签名 AMD FidelityFX SDK 2.0 运行库 83.34 MiB，补录极高预设 129 条 PSO 入内置热集）；② **原生 Mod 加载器**（`Mods/<名称>/`，设置页「MOD 管理」支持 `ws_start/ws_stop` 热启停，手机主屏第 11 格原生 Mod 图标，严格 10 节 W^X PE 修复 `.reloc` 升序恢复 ASLR，键盘改走 `WM_KEY*` 消除浮层按键穿透）；③ **键鼠体验升级**（驾驶自由视角不再强制自动回正、偷车打火改成长按 `R` 1.8 s + 360° `[R]` 环、修复 BUG #18 长按 `↑` 手机 AI 窥视与 BUG #19 武器柜 `[TAB]` 装备/`Q` 不冲突；Xbox 手柄 100% 原样透传）；④ **BUG #20/21 根治**（异步重叠 I/O + 线程局部解压 + FIFO 调度使剧情切镜落位提速超 50%；修复 `Alt`/系统菜单/最小化/长局 `Alt+F4` 被看门狗误杀 `0xDEAD6903`）。1440p 1:1 最高画质默认档（TAA2 1:1、帧生成关）RX 9070 实测：市中心 **`61.49 fps`**（`16.26 ms`, `1% low 24.23 ms`）/ 驾驶 **`56.23 fps`**（`17.78 ms`, `1% low 24.50 ms`, `>33.3 ms = 0`）/ 干净首局 `cold_compile=0 / load_miss=0 / fg_fresh_pso=0`。已完成实机验证的硬件：**AMD RX 9070 16 GB（Win11）**、**AMD RDNA2 集显 `0x13C0`（Win11）**、**NVIDIA RTX 4060 Ti 16 GB（Win10 22H2，Phase 4 验证 FSR 67% + FG 达 `Nat 30 -> Disp 60`，合入终版未追加远程复测）**。每版更新公告见下方。
+> **当前状态（`0.0.18b`）**：基于 `0.0.18a` 的设置页热修（修复 `0.0.18` 合并 Mod 管理页时 `RADIO_GRP` ID `10/11` 撞号导致「显示设置 / 画质设置」无法切换、无法保存应用且 AMD FSR 3.1+ 超分与 AMD FSR 3 帧生成不可见的 P0 冲突，零重译免预热；已包含 `0.0.18a` 的 16 GB 内存启动 `0xDEAD0001` 闪退热修）。可安装、可进入 3D 自由漫游、主线任务与驾驶；`0.0.18` 合入全部 7 支特性与修复分支：① **游戏内原生「显示设置 / 画质设置」页**（逐项画质可调、15 秒回滚确认、实时 DXGI 显存条、精简/详细 OSD）、**AMD FSR 3.1+ 超分**（可调渲染比例/锐化，默认 TAA2 1:1 不变）与 **AMD FSR 3 帧生成**（显式派发，默认关闭 0 DLL 加载，4K 独立 UI RT，随包内置官方签名 AMD FidelityFX SDK 2.0 运行库 83.34 MiB，补录极高预设 129 条 PSO 入内置热集）；② **原生 Mod 加载器**（`Mods/<名称>/`，设置页「MOD 管理」支持 `ws_start/ws_stop` 热启停，手机主屏第 11 格原生 Mod 图标，严格 10 节 W^X PE 修复 `.reloc` 升序恢复 ASLR，键盘改走 `WM_KEY*` 消除浮层按键穿透）；③ **键鼠体验升级**（驾驶自由视角不再强制自动回正、偷车打火改成长按 `R` 1.8 s + 360° `[R]` 环、修复 BUG #18 长按 `↑` 手机 AI 窥视与 BUG #19 武器柜 `[TAB]` 装备/`Q` 不冲突；Xbox 手柄 100% 原样透传）；④ **BUG #20/21 根治**（异步重叠 I/O + 线程局部解压 + FIFO 调度使剧情切镜落位提速超 50%；修复 `Alt`/系统菜单/最小化/长局 `Alt+F4` 被看门狗误杀 `0xDEAD6903`）。1440p 1:1 最高画质默认档（TAA2 1:1、帧生成关）RX 9070 实测：市中心 **`61.49 fps`**（`16.26 ms`, `1% low 24.23 ms`）/ 驾驶 **`56.23 fps`**（`17.78 ms`, `1% low 24.50 ms`, `>33.3 ms = 0`）/ 干净首局 `cold_compile=0 / load_miss=0 / fg_fresh_pso=0`。已完成实机验证的硬件：**AMD RX 9070 16 GB（Win11）**、**AMD RDNA2 集显 `0x13C0`（Win11）**、**NVIDIA RTX 4060 Ti 16 GB（Win10 22H2，Phase 4 验证 FSR 67% + FG 达 `Nat 30 -> Disp 60`，合入终版未追加远程复测）**。每版更新公告见下方。
 >
 > **开源声明（GNU GPL v3.0）**：本项目的**核心原生运行库源码（`runtime/native/`、`runtime/platform/`）与离线转译工具链源码（`tools/pe_relinker/`、`tools/rpf9_cooker/`、`tools/bink_cooker/`、`tools/pso_prewarm/`、`tools/shader_compiler/`、`tools/arch_guard/` 等）现已全面以 GNU GPL v3.0 开源**，欢迎任何人审阅源码、运行 `bridge_guard.py` 并自行从源码构建，独立验证“零运行时转发、零翻译、纯原生 D3D12”。
 > - GitHub 仓库：https://github.com/Native-Game-S/doomsday
@@ -28,9 +28,16 @@
 
 ---
 
-## 更新公告（`0.0.18a`）
+## 更新公告（`0.0.18b`）
 
-### doomsday 0.0.18a 闪退热修（基于 0.0.18，零重译免预热）
+### doomsday 0.0.18b 设置页热修（基于 0.0.18a，零重译免预热）
+
+- **修复「显示设置 / 画质设置」无法切换子页且无法保存应用（导致 AMD FSR 3.1+ 超分与 AMD FSR 3 帧生成不可见）的 P0 冲突**：
+  - **根因**：`0.0.18` 合并 Mod 管理页时，`pc_settings_ui.rs` 的 `RADIO_GRP_MOD_QUICK` / `RADIO_GRP_MOD_ITEM`（`10 / 11`）与 `pc_gfx_settings_ui.rs` 的 `RADIO_GRP_GFX_SUBPAGE` / `RADIO_GRP_GFX_ACTION`（`10 / 11`）发生 ID 撞号，点击「画质设置」或「应用并保存更改」均被误路由至 Mod 刷新逻辑。
+  - **修复**：将显示/画质 `RADIO_GRP` 独立迁移至 `20 / 21` 并在 `gta6_pc_settings_on_radio_pressed` 提升为顶层显式 `match` 分支（编译期拦截重复常量）；同步修复切至「Mod 管理 / 控制」时的 GFX 资源清理顺序，收紧 KBM `CText` 命名空间上界至 `0x7F09_FFFF`，并新增 `test_settings_ui_namespaces_and_radio_groups_strictly_disjoint` 单元测试锁死全部 `RADIO_GRP` / 分类 / `CText` 命名空间互不重叠。
+- **极速免重译升级**：已完成 `0.0.18` / `0.0.18a` 转译的用户升级后自动跳过全部第 1–8 步（零重译、零重跑视频/着色器/PSO 预热），仅更新启动器与 `doomsday_platform.dll` 即可直接开始游戏。
+
+### 历史版本摘要（`0.0.18a`）
 
 - **修复 16 GB 内存电脑启动约 5–6 秒必现 `0xDEAD0001` 闪退（P0）**：
   - **根因**：`safety.rs` 与 `pc_platform.rs` 原安全熔断器在 `GlobalMemoryStatusEx().ullAvailPageFile < 2 GiB` 时无宽限立即强杀进程（`streak=0`，且 `platform` 未给 `native` 留提前量）；16 GB 内存电脑启动分配约 11 GiB 提交额度（空闲物理内存仍有 >5 GiB）时，剩余页面文件提交额度恰好回落至 ~1.4 GiB，在 Windows 自动扩展系统托管页面文件之前即被误杀。

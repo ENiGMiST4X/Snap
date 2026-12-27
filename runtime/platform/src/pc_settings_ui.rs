@@ -170,10 +170,11 @@ const ITEM_MAGIC_FLOAT: u32 = 0x4B42_4D46; // "KBMF"
 const ITEM_MAGIC_TOGGLE: u32 = 0x4B42_4D54; // "KBMT"
 
 // Disjoint CText::Get hash namespaces:
-// - `0x7F00_0001..=0x7F0F_FFFF`: PC KBM Settings (unchanged)
+// - `0x7F00_0001..=0x7F09_FFFF`: PC KBM Settings (`0x7F01..0x7F08`)
+// - `0x7F0A_0000..=0x7F0F_FFFF`: PC Display/Graphics Settings (`pc_gfx_settings_ui.rs`)
 // - `0x7F20_0001..=0x7F2F_FFFF`: Native Mod Management Page (Phase 2)
 const HASH_NS_MIN: u32 = 0x7F00_0001;
-const HASH_NS_MAX: u32 = 0x7F0F_FFFF;
+const HASH_NS_MAX: u32 = 0x7F09_FFFF;
 const MOD_HASH_NS_MIN: u32 = 0x7F20_0001;
 const MOD_HASH_NS_MAX: u32 = 0x7F2F_FFFF;
 
@@ -2235,12 +2236,14 @@ pub unsafe extern "system" fn gta6_pc_settings_item_src_populate(
         unsafe { ensure_reflection_classes_initialized(base) };
         let tbls = dispatch_tables(base);
 
-        // 1. Destroy previous groups cleanly via original `0x0239d470(item_source, &0u32)`.
+        // 1. Destroy previous groups cleanly via original `0x0239d470(item_source, &0u32)`
+        //    BEFORE releasing GFX owned items so RAGE teardown never sees dangling pointers.
         let zero_cat: u32 = 0;
         unsafe {
             orig(item_source, &zero_cat);
             *(item_source.add(0x22c) as *mut u32) = CAT_MODS_SETTING;
         }
+        crate::pc_gfx_settings_ui::clear_owned_items();
 
         // 2. Fetch fresh snapshot OUTSIDE `SETTINGS_STATE` lock to prevent any lock nesting.
         let snap = snapshot_for_ui();
@@ -2423,19 +2426,18 @@ pub unsafe extern "system" fn gta6_pc_settings_item_src_populate(
         crate::pc_gfx_settings_ui::clear_owned_items();
         return;
     }
-    // Switching into Controls from Display/Graphics: clear GFX pool after `orig(&0)` below.
-    crate::pc_gfx_settings_ui::clear_owned_items();
-
     UI_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
     unsafe { ensure_reflection_classes_initialized(base) };
     let tbls = dispatch_tables(base);
 
-    // 1. Call original `0x0239d470(item_source, &0u32)` to cleanly destroy all existing groups/items!
+    // 1. Call original `0x0239d470(item_source, &0u32)` to cleanly destroy all existing groups/items
+    //    BEFORE clearing GFX owned items so Display/Graphics -> Controls teardown is 100% UAF-free.
     let zero_cat: u32 = 0;
     unsafe {
         orig(item_source, &zero_cat);
         *(item_source.add(0x22c) as *mut u32) = CAT_CONTROLS_SETTING;
     }
+    crate::pc_gfx_settings_ui::clear_owned_items();
 
     // 2. Build all Rust-owned native items & group plans under the lock, then DROP the lock
     //    BEFORE calling any RAGE fwui functions (which may re-entrantly invoke CText::Get or Refresh!).
@@ -3022,15 +3024,13 @@ pub unsafe extern "system" fn gta6_pc_settings_on_radio_pressed(dp: *mut u8) {
                 unsafe { refresh_mod_items_in_place_on_ui_thread(base) };
             }
         }
-        _ => {
-            if group_type == crate::pc_gfx_settings_ui::RADIO_GRP_GFX_SUBPAGE
-                || group_type == crate::pc_gfx_settings_ui::RADIO_GRP_GFX_ACTION
-            {
-                let _ = unsafe {
-                    crate::pc_gfx_settings_ui::on_radio_pressed(base, dp, group_type, item_id)
-                };
-            }
+        crate::pc_gfx_settings_ui::RADIO_GRP_GFX_SUBPAGE
+        | crate::pc_gfx_settings_ui::RADIO_GRP_GFX_ACTION => {
+            let _ = unsafe {
+                crate::pc_gfx_settings_ui::on_radio_pressed(base, dp, group_type, item_id)
+            };
         }
+        _ => {}
     }
 }
 
@@ -3657,5 +3657,59 @@ mod tests {
             let s = st.format_text_for_hash(h).unwrap();
             assert!(!s.contains('「') && !s.contains('」'), "forbidden glyph in {h:#x}: {s}");
         }
+    }
+
+    #[test]
+    fn test_settings_ui_namespaces_and_radio_groups_strictly_disjoint() {
+        // 1. Every RadioGroup ID across Controls/KBM, Mod Management, and Display/Graphics MUST be unique!
+        //    (Prevents regressions like 0.0.18 where RADIO_GRP_MOD_QUICK/ITEM=10/11 shadowed GFX=10/11.)
+        let all_radio_groups: [(&str, u32); 11] = [
+            ("RADIO_GRP_XBOX_SCHEME", RADIO_GRP_XBOX_SCHEME),
+            ("RADIO_GRP_INPUT_DEVICE", RADIO_GRP_INPUT_DEVICE),
+            ("RADIO_GRP_KEYBIND", RADIO_GRP_KEYBIND),
+            ("RADIO_GRP_ACTION", RADIO_GRP_ACTION),
+            ("RADIO_GRP_ICON_MODE", RADIO_GRP_ICON_MODE),
+            ("RADIO_GRP_MOD_QUICK", RADIO_GRP_MOD_QUICK),
+            ("RADIO_GRP_MOD_ITEM", RADIO_GRP_MOD_ITEM),
+            ("RADIO_GRP_MOD_ACTION", RADIO_GRP_MOD_ACTION),
+            ("RADIO_GRP_MOD_EMPTY", RADIO_GRP_MOD_EMPTY),
+            (
+                "RADIO_GRP_GFX_SUBPAGE",
+                crate::pc_gfx_settings_ui::RADIO_GRP_GFX_SUBPAGE,
+            ),
+            (
+                "RADIO_GRP_GFX_ACTION",
+                crate::pc_gfx_settings_ui::RADIO_GRP_GFX_ACTION,
+            ),
+        ];
+        for i in 0..all_radio_groups.len() {
+            for j in (i + 1)..all_radio_groups.len() {
+                assert_ne!(
+                    all_radio_groups[i].1, all_radio_groups[j].1,
+                    "RADIO_GRP collision between {} ({}) and {} ({})",
+                    all_radio_groups[i].0,
+                    all_radio_groups[i].1,
+                    all_radio_groups[j].0,
+                    all_radio_groups[j].1
+                );
+            }
+        }
+
+        // 2. Category hashes across Controls, Display, Graphics, and Mods MUST be unique.
+        let all_cats = [
+            CAT_CONTROLS_SETTING,
+            CAT_MODS_SETTING,
+            crate::pc_gfx_settings_ui::CAT_DISPLAY_SETTING,
+            crate::pc_gfx_settings_ui::CAT_GRAPHICS_SETTING,
+        ];
+        for i in 0..all_cats.len() {
+            for j in (i + 1)..all_cats.len() {
+                assert_ne!(all_cats[i], all_cats[j]);
+            }
+        }
+
+        // 3. CText hash namespaces across KBM, GFX, and MOD MUST be strictly non-overlapping.
+        assert!(HASH_NS_MAX < crate::pc_gfx_settings_ui::GFX_HASH_NS_MIN);
+        assert!(crate::pc_gfx_settings_ui::GFX_HASH_NS_MAX < MOD_HASH_NS_MIN);
     }
 }
