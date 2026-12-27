@@ -4,7 +4,7 @@
 //! - Hooks GTA VI's native `SettingsMenuDataProvider` (shared by both Title/Main Menu Settings
 //!   and Pause Menu Settings) at build time via `tools/pe_relinker` direct call-site patches.
 //! - Under native `Settings -> Controls` (`ControlsSetting = 0x1b243adf`), prepends a native
-//!   **Input Device** (`输入设备`) `RadioToggle` group (`手柄` vs `键盘鼠标`):
+//!   **Input Device** (`输入设备`) mutually-exclusive `NativeLabelStepperItem` (`< 键盘鼠标 >` / `< 手柄 >`):
 //!   - Selecting **Gamepad (`手柄`)** preserves 100% of the original Xbox controller presets and
 //!     native controller diagram (`ControlConfigVisible = true`).
 //!   - Selecting **Keyboard & Mouse (`键盘鼠标`)** hides the Xbox diagram, enables the native
@@ -84,6 +84,7 @@ const RVA_SET_BOOL_PROP2: usize = 0x00b8_4c30;
 const RVA_SET_U32_PROP: usize = 0x0231_fbf0;
 const RVA_NOTIFY_BOOL_PROP: usize = 0x0239_eee0;
 const RVA_NOTIFY_F32_PROP: usize = 0x023a_3fa0;
+const RVA_NOTIFY_I32_PROP: usize = 0x023a_38e0;
 
 // Reflection descriptor globals & lazy initializers
 const RVA_CLASS_RADIO_PTR: usize = 0x0687_e030;
@@ -92,6 +93,8 @@ const RVA_CLASS_FLOAT_PTR: usize = 0x0687_ea80;
 const RVA_CLASS_FLOAT_INIT: usize = 0x05ca_5720;
 const RVA_CLASS_TOGGLE_PTR: usize = 0x0687_ec00;
 const RVA_CLASS_TOGGLE_INIT: usize = 0x05ca_5760;
+const RVA_CLASS_LABEL_STEPPER_PTR: usize = 0x0687_ddf8;
+const RVA_CLASS_LABEL_STEPPER_INIT: usize = 0x05ca_54e0;
 
 // Native RAGE SettingsItem method RVAs (exact entries from game_scarlett_master.exe .rdata)
 const RVA_QI_BASE: usize = 0x0239_ef20;
@@ -99,6 +102,7 @@ const RVA_QI_OBSERVED: usize = 0x023a_34a0;
 const RVA_GET_CLASS_RADIO: usize = 0x0238_1e00;
 const RVA_GET_CLASS_FLOAT: usize = 0x0238_18e0;
 const RVA_GET_CLASS_TOGGLE: usize = 0x0238_1810;
+const RVA_GET_CLASS_LABEL_STEPPER: usize = 0x0238_1ea0;
 const RVA_ISA_BASE: usize = 0x0239_ee10;
 const RVA_ISA_OBSERVED: usize = 0x023a_34d0;
 const RVA_M4_BASE: usize = 0x0239_ee40;
@@ -132,6 +136,7 @@ const SUBHDR_XBOX_SCHEMES: u32 = 0x2071_8561;
 const TEMPLATE_RADIO: u32 = 0x9933_7444;
 const TEMPLATE_SLIDER: u32 = 0x80f3_187a;
 const TEMPLATE_TOGGLE: u32 = 0x21fd_55a2;
+const TEMPLATE_LABEL_STEPPER: u32 = 0xcfc5_4ad4;
 
 const CONVERTER_FLOAT_DEFAULT: u32 = 0x0d2a_5170;
 const CONVERTER_TOGGLE_ONOFF: u32 = 0x471b_54f1;
@@ -141,6 +146,7 @@ const PROP_CAN_RESTORE: u32 = 0x654f_7df1;
 const PROP_VALUE: u32 = 0xf4e5_3011;
 const PROP_INDEX: u32 = 0x3dbc_f2f4;
 const PROP_RANGE_SIZE: u32 = 0x3790_f4f2;
+const PROP_LABEL_HASH: u32 = 0x8add_e3cc;
 
 // Original 8 Xbox controller preset schemes (exact order from 0x0239d6ff..0x0239d7a7)
 const XBOX_CTRL_SCHEMES: [(u32, u32, u8); 8] = [
@@ -168,6 +174,7 @@ const RADIO_GRP_MOD_EMPTY: u32 = 13;
 const ITEM_MAGIC_RADIO: u32 = 0x4B42_4D52; // "KBMR"
 const ITEM_MAGIC_FLOAT: u32 = 0x4B42_4D46; // "KBMF"
 const ITEM_MAGIC_TOGGLE: u32 = 0x4B42_4D54; // "KBMT"
+const ITEM_MAGIC_STEPPER: u32 = 0x4B42_4D53; // "KBMS"
 
 // Disjoint CText::Get hash namespaces:
 // - `0x7F00_0001..=0x7F09_FFFF`: PC KBM Settings (`0x7F01..0x7F08`)
@@ -211,6 +218,8 @@ const H_DEV_GAMEPAD_NAME: u32 = 0x7F01_0101;
 const H_DEV_GAMEPAD_DESC: u32 = 0x7F01_0102;
 const H_DEV_KBM_NAME: u32 = 0x7F01_0103;
 const H_DEV_KBM_DESC: u32 = 0x7F01_0104;
+const H_DEV_STEPPER_KBM_NAME: u32 = 0x7F01_0105;
+const H_DEV_STEPPER_GAMEPAD_NAME: u32 = 0x7F01_0106;
 
 const H_SENS_WALK_NAME: u32 = 0x7F01_0110;
 const H_SENS_AIM_NAME: u32 = 0x7F01_0111;
@@ -250,7 +259,8 @@ static EXE_BASE_CACHE: AtomicUsize = AtomicUsize::new(0);
 static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_ACTIVE_FAST: AtomicBool = AtomicBool::new(false);
 static PENDING_UI_REFRESH: AtomicBool = AtomicBool::new(false);
-static SELECTED_DEVICE_FAST: AtomicU8 = AtomicU8::new(0); // 0 = Gamepad, 1 = KBM
+static PENDING_CONTROLS_REPOPULATE: AtomicBool = AtomicBool::new(false);
+static SELECTED_DEVICE_FAST: AtomicU8 = AtomicU8::new(1); // 0 = Gamepad, 1 = KBM
 static SETTINGS_OPEN_FAST: AtomicBool = AtomicBool::new(false);
 
 #[inline]
@@ -290,6 +300,7 @@ pub fn is_kbm_tab_selected() -> bool {
 /// `SettingsDP_Close (0x023a5b90)` directly.
 pub fn auto_close_on_world_resume() {
     crate::pc_gfx_settings_ui::on_settings_closed();
+    PENDING_CONTROLS_REPOPULATE.store(false, Ordering::Release);
     if !SETTINGS_OPEN_FAST.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -324,6 +335,8 @@ struct DispatchTables {
     float_obs: [usize; 2],
     toggle: [usize; 10],
     toggle_obs: [usize; 2],
+    label_stepper: [usize; 10],
+    label_stepper_obs: [usize; 2],
 }
 
 static DISPATCH_TABLES: OnceLock<DispatchTables> = OnceLock::new();
@@ -394,6 +407,22 @@ fn dispatch_tables(base: usize) -> &'static DispatchTables {
             kbm_item_dtor as *const () as usize,
             kbm_toggle_on_value_changed as *const () as usize,
         ],
+        label_stepper: [
+            kbm_item_dtor as *const () as usize,
+            base + RVA_QI_OBSERVED,
+            base + RVA_GET_CLASS_LABEL_STEPPER,
+            base + RVA_ISA_OBSERVED,
+            base + RVA_M4_OBSERVED,
+            base + RVA_M5_OBSERVED,
+            base + RVA_M6_OBSERVED,
+            kbm_item_init as *const () as usize,
+            kbm_item_update_vis as *const () as usize,
+            kbm_label_stepper_refresh as *const () as usize,
+        ],
+        label_stepper_obs: [
+            kbm_item_dtor as *const () as usize,
+            kbm_label_stepper_on_changed as *const () as usize,
+        ],
     })
 }
 
@@ -410,6 +439,10 @@ unsafe fn ensure_reflection_classes_initialized(base: usize) {
         }
         if *((base + RVA_CLASS_TOGGLE_PTR) as *const usize) == 0 {
             let f: FnInit = std::mem::transmute(base + RVA_CLASS_TOGGLE_INIT);
+            f();
+        }
+        if *((base + RVA_CLASS_LABEL_STEPPER_PTR) as *const usize) == 0 {
+            let f: FnInit = std::mem::transmute(base + RVA_CLASS_LABEL_STEPPER_INIT);
             f();
         }
     }
@@ -511,10 +544,43 @@ struct NativeToggleItem {
     field_id: u32,              // +0x74 (0=invert_y)
 }
 
+#[repr(C)]
+struct NativeLabelStepperItem {
+    dispatch_tbl: *const usize,   // +0x00
+    info_panel_tbl: *const usize, // +0x08
+    data_obj_tbl: *const usize,   // +0x10
+    pad_18: u32,                  // +0x18
+    name_hash: u32,               // +0x1c
+    desc_hash: u32,               // +0x20
+    custom_info_box: u32,         // +0x24
+    tip_hash: u32,                // +0x28
+    extra_2c: u32,                // +0x2c
+    extra_30: u32,                // +0x30
+    template_hash: u32,           // +0x34
+    vis_state: u8,                // +0x38
+    enabled: u8,                  // +0x39
+    can_restore_default: u8,      // +0x3a
+    pad_3b: [u8; 5],              // +0x3b..0x40
+    setting_hdr: [u64; 3],        // +0x40..0x58
+    converter: u32,               // +0x58
+    pad_5c: u32,                  // +0x5c
+    obs_tbl: *const usize,        // +0x60
+    label_hash: u32,              // +0x68 (DisplayValue 0x8adde3cc)
+    value: u32,                   // +0x6c
+    minimum: u32,                 // +0x70
+    maximum: u32,                 // +0x74
+    step: u32,                    // +0x78
+    pad_7c: u32,                  // +0x7c
+    // Private metadata beyond Rockstar's 0x80 size:
+    magic: u32,                   // +0x80
+    field_id: u32,                // +0x84 (0 = InputDevice)
+}
+
 enum OwnedNativeItem {
     Radio(Box<NativeRadioItem>),
     FloatSlider(Box<NativeFloatSliderItem>),
     Toggle(Box<NativeToggleItem>),
+    LabelStepper(Box<NativeLabelStepperItem>),
 }
 
 // SAFETY: OwnedNativeItem pointers are only created, mutated, and dropped on the game UI thread
@@ -527,8 +593,19 @@ impl OwnedNativeItem {
             OwnedNativeItem::Radio(b) => (&mut **b as *mut NativeRadioItem).cast::<u8>(),
             OwnedNativeItem::FloatSlider(b) => (&mut **b as *mut NativeFloatSliderItem).cast::<u8>(),
             OwnedNativeItem::Toggle(b) => (&mut **b as *mut NativeToggleItem).cast::<u8>(),
+            OwnedNativeItem::LabelStepper(b) => (&mut **b as *mut NativeLabelStepperItem).cast::<u8>(),
         }
     }
+}
+
+#[inline]
+fn dev_to_stepper_idx(selected_device: u8) -> u32 {
+    if selected_device == 1 { 0 } else { 1 }
+}
+
+#[inline]
+fn stepper_idx_to_dev(idx: u32) -> u8 {
+    if idx == 0 { 1 } else { 0 }
 }
 
 #[inline]
@@ -974,7 +1051,7 @@ impl NativeSettingsState {
     fn new() -> Self {
         let cur = live_config().read().clone();
         Self {
-            selected_device: 0,
+            selected_device: 1,
             session_open: false,
             snapshot: cur.clone(),
             staged: cur,
@@ -1055,12 +1132,14 @@ impl NativeSettingsState {
             H_GRP_ACTIONS => Some("键鼠配置操作"),
             H_DEV_GAMEPAD_NAME => Some("手柄"),
             H_DEV_GAMEPAD_DESC => Some(
-                "使用 Xbox 手柄游玩并查看原版手柄控制方案。切换至“键盘鼠标”可调整鼠标灵敏度、反转 Y 轴、按键提示图标与全部按键绑定。",
+                "当前查看：手柄。按左右方向键（或点击 < / >）可在“键盘鼠标”与“手柄”之间互斥切换；选择“手柄”可查看原版 Xbox 控制方案，切换至“键盘鼠标”可配置鼠标灵敏度、反转 Y 轴、提示图标与全部改键。",
             ),
             H_DEV_KBM_NAME => Some("键盘鼠标"),
             H_DEV_KBM_DESC => Some(
-                "使用原生 Windows 键盘与鼠标控制，可在此页直接配置鼠标灵敏度、反转 Y 轴、按键提示图标与各类玩法按键绑定。",
+                "当前查看：键盘鼠标。按左右方向键（或点击 < / >）可在“键盘鼠标”与“手柄”之间互斥切换；选择“键盘鼠标”可配置鼠标灵敏度、反转 Y 轴、提示图标与各类玩法按键绑定。",
             ),
+            H_DEV_STEPPER_KBM_NAME => Some("输入设备：键盘鼠标"),
+            H_DEV_STEPPER_GAMEPAD_NAME => Some("输入设备：手柄"),
             H_SENS_WALK_NAME => Some("步行鼠标灵敏度"),
             H_SENS_AIM_NAME => Some("瞄准鼠标灵敏度"),
             H_SENS_DRIVE_NAME => Some("驾驶鼠标灵敏度"),
@@ -1499,6 +1578,87 @@ unsafe extern "C" fn kbm_toggle_on_value_changed(obs_ptr: *mut u8) {
     }
 }
 
+unsafe extern "C" fn kbm_label_stepper_refresh(this: *mut u8, notify_ctx: *mut u8) {
+    if this.is_null() {
+        return;
+    }
+    let base = exe_base();
+    if base == 0 {
+        return;
+    }
+    let item = unsafe { &mut *(this as *mut NativeLabelStepperItem) };
+    if item.magic != ITEM_MAGIC_STEPPER {
+        return;
+    }
+    let dev = state().lock().selected_device;
+    let val = dev_to_stepper_idx(dev);
+    let lbl_h = if val == 0 {
+        H_DEV_KBM_NAME
+    } else {
+        H_DEV_GAMEPAD_NAME
+    };
+    item.minimum = 0;
+    item.maximum = 1;
+    item.step = 1;
+    type FnNotifyBool = unsafe extern "C" fn(*mut u8, u8, *mut u8, u32);
+    type FnNotifyU32 = unsafe extern "C" fn(*mut u32, u32, *mut u8, u32);
+    let notify_bool: FnNotifyBool = unsafe { std::mem::transmute(base + RVA_NOTIFY_BOOL_PROP) };
+    let notify_u32: FnNotifyU32 = unsafe { std::mem::transmute(base + RVA_NOTIFY_I32_PROP) };
+    unsafe {
+        notify_bool(&mut item.can_restore_default, 0, notify_ctx, PROP_CAN_RESTORE);
+        notify_bool(&mut item.enabled, 1, notify_ctx, PROP_ENABLED);
+        notify_u32(&mut item.label_hash, lbl_h, notify_ctx, PROP_LABEL_HASH);
+        notify_u32(&mut item.value, val, notify_ctx, PROP_VALUE);
+    }
+}
+
+unsafe extern "C" fn kbm_label_stepper_on_changed(obs_ptr: *mut u8) {
+    if obs_ptr.is_null() {
+        return;
+    }
+    let item_ptr = unsafe { obs_ptr.sub(0x60) } as *mut NativeLabelStepperItem;
+    let item = unsafe { &mut *item_ptr };
+    if item.magic != ITEM_MAGIC_STEPPER {
+        return;
+    }
+    let raw_idx = item.value.clamp(item.minimum, item.maximum);
+    item.value = raw_idx;
+    let new_dev = stepper_idx_to_dev(raw_idx);
+    let changed = {
+        let mut st = state().lock();
+        st.cancel_capture_inner("");
+        let prev = st.selected_device;
+        st.selected_device = new_dev;
+        SELECTED_DEVICE_FAST.store(new_dev, Ordering::Release);
+        st.status_note.clear();
+        st.text_phase ^= 1;
+        prev != new_dev
+    };
+    pc_log!(
+        "[KBM_SET] input_device_stepper -> {} (idx={raw_idx}, changed={})",
+        if new_dev == 1 { "KBM" } else { "Gamepad" },
+        u8::from(changed)
+    );
+    if changed {
+        let base = exe_base();
+        if base != 0 {
+            let (name_h, lbl_h, desc_h) = if new_dev == 1 {
+                (H_DEV_STEPPER_KBM_NAME, H_DEV_KBM_NAME, H_DEV_KBM_DESC)
+            } else {
+                (H_DEV_STEPPER_GAMEPAD_NAME, H_DEV_GAMEPAD_NAME, H_DEV_GAMEPAD_DESC)
+            };
+            unsafe {
+                set_u32_prop(base, &mut item.name_hash, name_h, 2);
+                set_u32_prop(base, &mut item.label_hash, lbl_h, 2);
+                set_u32_prop(base, &mut item.desc_hash, desc_h, 2);
+            }
+        }
+        // Defer repopulation to the next UI-thread tick (`poll_ui_refresh_on_game_thread`) so
+        // RAGE's StepperWidget finishes its post-change handler while `item` is still alive.
+        PENDING_CONTROLS_REPOPULATE.store(true, Ordering::Release);
+    }
+}
+
 // ============================================================================
 // Low-Level RAGE Settings Helpers (called strictly on UI thread)
 // ============================================================================
@@ -1732,6 +1892,52 @@ fn make_toggle_item(
     }))
 }
 
+fn make_input_device_stepper_item(
+    tbls: &DispatchTables,
+    kbm_mode: bool,
+    custom_info_box: u32,
+) -> OwnedNativeItem {
+    let (val, name_h, lbl_h, desc_h) = if kbm_mode {
+        (0u32, H_DEV_STEPPER_KBM_NAME, H_DEV_KBM_NAME, H_DEV_KBM_DESC)
+    } else {
+        (
+            1u32,
+            H_DEV_STEPPER_GAMEPAD_NAME,
+            H_DEV_GAMEPAD_NAME,
+            H_DEV_GAMEPAD_DESC,
+        )
+    };
+    OwnedNativeItem::LabelStepper(Box::new(NativeLabelStepperItem {
+        dispatch_tbl: tbls.label_stepper.as_ptr(),
+        info_panel_tbl: tbls.info_panel.as_ptr(),
+        data_obj_tbl: tbls.data_obj.as_ptr(),
+        pad_18: 0,
+        name_hash: name_h,
+        desc_hash: desc_h,
+        custom_info_box,
+        tip_hash: 0,
+        extra_2c: 0,
+        extra_30: 0,
+        template_hash: TEMPLATE_LABEL_STEPPER,
+        vis_state: 0,
+        enabled: 1,
+        can_restore_default: 0,
+        pad_3b: [0; 5],
+        setting_hdr: [0; 3],
+        converter: 0,
+        pad_5c: 0,
+        obs_tbl: tbls.label_stepper_obs.as_ptr(),
+        label_hash: lbl_h,
+        value: val,
+        minimum: 0,
+        maximum: 1,
+        step: 1,
+        pad_7c: 0,
+        magic: ITEM_MAGIC_STEPPER,
+        field_id: 0,
+    }))
+}
+
 /// Refreshes all in-place KBM item labels, descriptions, radio dots, sliders, and InfoPanel
 /// WITHOUT resetting the list scroll position. Must be called on the UI thread!
 unsafe fn refresh_kbm_items_in_place_on_ui_thread(base: usize) {
@@ -1924,6 +2130,24 @@ pub fn poll_ui_refresh_on_game_thread() {
     let base = exe_base();
     if base != 0 {
         unsafe { crate::pc_gfx_settings_ui::poll_periodic_refresh(base) };
+    }
+    if PENDING_CONTROLS_REPOPULATE.swap(false, Ordering::AcqRel) {
+        if base != 0 {
+            let dp = {
+                let st = state().lock();
+                if st.session_open { st.current_dp } else { 0 }
+            };
+            if dp != 0 {
+                let dp_ptr = dp as *mut u8;
+                let cur_cat = unsafe { *(dp_ptr.add(0x1234) as *const u32) };
+                if cur_cat == CAT_CONTROLS_SETTING {
+                    unsafe {
+                        gta6_pc_settings_dp_populate_cat(dp_ptr);
+                        call_dp_on_focused(base, dp_ptr);
+                    }
+                }
+            }
+        }
     }
     if !PENDING_UI_REFRESH.load(Ordering::Acquire) {
         return;
@@ -2144,6 +2368,7 @@ pub unsafe extern "system" fn gta6_pc_settings_dp_open(dp: *mut u8) {
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn gta6_pc_settings_dp_close(dp: *mut u8) {
     SETTINGS_OPEN_FAST.store(false, Ordering::Release);
+    PENDING_CONTROLS_REPOPULATE.store(false, Ordering::Release);
     crate::pc_gfx_settings_ui::on_settings_closed();
     {
         let mut st = state().lock();
@@ -2453,6 +2678,9 @@ pub unsafe extern "system" fn gta6_pc_settings_item_src_populate(
             let cur = live_config().read().clone();
             st.snapshot = cur.clone();
             st.staged = cur;
+            let initial_dev = u8::from(crate::pc_kbm_icons::should_show_pc_icons());
+            st.selected_device = initial_dev;
+            SELECTED_DEVICE_FAST.store(initial_dev, Ordering::Release);
             st.session_open = true;
             SETTINGS_OPEN_FAST.store(true, Ordering::Release);
         }
@@ -2464,38 +2692,14 @@ pub unsafe extern "system" fn gta6_pc_settings_item_src_populate(
         };
         let mut plans: Vec<GroupPlan> = Vec::with_capacity(9);
 
-        // Group 0: Input Device (`输入设备`) — always visible at the top of Controls!
-        let mut item_pad = make_radio_item(
-            tbls,
-            H_DEV_GAMEPAD_NAME,
-            H_DEV_GAMEPAD_DESC,
-            info_box_for_dev,
-            false,
-            RADIO_GRP_INPUT_DEVICE,
-            0,
-            !kbm_mode,
-            0,
-        );
-        let p_pad = item_pad.as_ptr();
-        st.owned_items.push(item_pad);
-
-        let mut item_kbm = make_radio_item(
-            tbls,
-            H_DEV_KBM_NAME,
-            H_DEV_KBM_DESC,
-            info_box_for_dev,
-            false,
-            RADIO_GRP_INPUT_DEVICE,
-            1,
-            kbm_mode,
-            1,
-        );
-        let p_kbm = item_kbm.as_ptr();
-        st.owned_items.push(item_kbm);
+        // Group 0: Input Device (`输入设备`) — single mutually-exclusive `< 键盘鼠标 > / < 手柄 >` stepper!
+        let mut item_dev = make_input_device_stepper_item(tbls, kbm_mode, info_box_for_dev);
+        let p_dev = item_dev.as_ptr();
+        st.owned_items.push(item_dev);
         plans.push(GroupPlan {
             subheader_hash: H_GRP_INPUT_DEVICE,
             order: 0,
-            items: vec![p_pad, p_kbm],
+            items: vec![p_dev],
         });
 
         let mut next_row_idx: u32 = 0;
@@ -3507,6 +3711,36 @@ mod tests {
         assert_eq!(offset_of!(NativeToggleItem, step), 0x6b);
         assert_eq!(offset_of!(NativeToggleItem, index), 0x6c);
         assert_eq!(offset_of!(NativeToggleItem, range_size), 0x6d);
+
+        assert_eq!(offset_of!(NativeLabelStepperItem, converter), 0x58);
+        assert_eq!(offset_of!(NativeLabelStepperItem, obs_tbl), 0x60);
+        assert_eq!(offset_of!(NativeLabelStepperItem, label_hash), 0x68);
+        assert_eq!(offset_of!(NativeLabelStepperItem, value), 0x6c);
+        assert_eq!(offset_of!(NativeLabelStepperItem, minimum), 0x70);
+        assert_eq!(offset_of!(NativeLabelStepperItem, maximum), 0x74);
+        assert_eq!(offset_of!(NativeLabelStepperItem, step), 0x78);
+        assert_eq!(offset_of!(NativeLabelStepperItem, magic), 0x80);
+    }
+
+    #[test]
+    fn test_input_device_stepper_mapping_and_labels() {
+        // Index 0 = 键盘鼠标 (selected_device = 1), Index 1 = 手柄 (selected_device = 0)
+        assert_eq!(dev_to_stepper_idx(1), 0);
+        assert_eq!(dev_to_stepper_idx(0), 1);
+        assert_eq!(stepper_idx_to_dev(0), 1);
+        assert_eq!(stepper_idx_to_dev(1), 0);
+
+        let st = NativeSettingsState::new();
+        for (h, expected_sub) in [
+            (H_DEV_STEPPER_KBM_NAME, "键盘鼠标"),
+            (H_DEV_STEPPER_GAMEPAD_NAME, "手柄"),
+            (H_DEV_KBM_DESC, "互斥切换"),
+            (H_DEV_GAMEPAD_DESC, "互斥切换"),
+        ] {
+            let s = st.format_text_for_hash(h).unwrap();
+            assert!(s.contains(expected_sub), "hash {h:#x} got {s}");
+            assert!(!s.contains('「') && !s.contains('」'), "forbidden glyph in {s}");
+        }
     }
 
     #[test]
@@ -3548,7 +3782,7 @@ mod tests {
         st.mods.snapshot = ModManagerSnapshot {
             bypassed: false,
             bypass_reason: String::new(),
-            mods_dir: r"C:\Games\doomsday\Mods".to_owned(),
+            mods_dir: r"<GameDir>\Mods".to_owned(),
             pending_restart_count: 1,
             unloaded_new_count: 1,
             items: vec![
@@ -3662,7 +3896,7 @@ mod tests {
     #[test]
     fn test_settings_ui_namespaces_and_radio_groups_strictly_disjoint() {
         // 1. Every RadioGroup ID across Controls/KBM, Mod Management, and Display/Graphics MUST be unique!
-        //    (Prevents regressions like 0.0.18 where RADIO_GRP_MOD_QUICK/ITEM=10/11 shadowed GFX=10/11.)
+        //    (Prevents regressions like 0.0.18 where RADIO_GRP_MOD_QUICK/ITEM=10/11 collided with GFX=10/11.)
         let all_radio_groups: [(&str, u32); 11] = [
             ("RADIO_GRP_XBOX_SCHEME", RADIO_GRP_XBOX_SCHEME),
             ("RADIO_GRP_INPUT_DEVICE", RADIO_GRP_INPUT_DEVICE),

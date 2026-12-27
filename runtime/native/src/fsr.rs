@@ -882,6 +882,16 @@ pub unsafe extern "system" fn gta6_native_fsr_destroy(
         return FFX_API_RETURN_ERROR_PARAMETER;
     }
     if let Some(dll) = pc_ffx() {
+        // Ensure all already-submitted Direct CLs referencing this FSR context finish on GPU
+        // before `ffxDestroyContext` frees internal D3D12 heaps/textures (prevents 0x887A0006
+        // `DXGI_ERROR_DEVICE_HUNG` on live FSR -> TAA2 / scale switches).
+        let ctx_non_null = !unsafe { (*context).is_null() };
+        if ctx_non_null && !safety::is_submission_frozen() && crate::device::try_gpu().is_some() {
+            let fv = crate::device::signal_main_fence();
+            if fv > 0 {
+                crate::device::wait_queue_fence_inner(0, fv, false);
+            }
+        }
         let res = unsafe { (dll.destroy)(context, mem_cb) };
         safety::log_line(&format!("[NativeFSR] ffxDestroyContext: res={res}"));
         return res;

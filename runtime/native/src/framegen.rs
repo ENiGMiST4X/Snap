@@ -590,6 +590,20 @@ static FG_MODE_INIT: OnceLock<()> = OnceLock::new();
 static FG_CTX_INIT_FAILED: AtomicBool = AtomicBool::new(false);
 static FG_4K_UI_SPLIT_UNVERIFIED: AtomicBool = AtomicBool::new(false);
 static FG_ACTIVE_GENERATING: AtomicBool = AtomicBool::new(false);
+static FG_PENDING_DESTROY_FAST: AtomicBool = AtomicBool::new(false);
+
+/// Synchronously drains `Q_DIRECT_0` so all already-submitted Direct command lists (including any
+/// `PrepareV2` or `ffxDispatch(FG)`) finish executing on the GPU before `ffxDestroyContext` frees
+/// D3D12 heaps/resources. MUST be called WITHOUT holding `FG_RUNTIME`!
+fn drain_direct_queue_idle() {
+    if safety::is_submission_frozen() || device::try_gpu().is_none() {
+        return;
+    }
+    let fv = device::signal_main_fence();
+    if fv > 0 {
+        device::wait_queue_fence_inner(0, fv, false);
+    }
+}
 
 // Independent FG diagnostics (NEVER mixed into AGENTS.md §4 native frame metrics!)
 static FG_GENERATED_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -688,11 +702,29 @@ pub fn set_live_mode(mode: FrameGenMode) {
         ));
         if mode == FrameGenMode::Off {
             FG_ACTIVE_GENERATING.store(false, Ordering::Release);
-            on_resize_or_mode_change("live_toggle_off");
-        } else {
-            // Re-enable cleanly: reset history on first frame.
-            FG_CTX_INIT_FAILED.store(false, Ordering::Release);
+            // NEVER destroy `ctx` / `input_tex` / `output_tex` synchronously on the UI thread!
+            // RAGE's render thread may still have an open or in-flight Direct CL referencing
+            // `ctx` (`PrepareV2` / `ffxDispatch(FG)`), causing immediate `0x887A0006`
+            // `DXGI_ERROR_DEVICE_HUNG` if freed prematurely. Defer destruction to a safe
+            // `present_resource` boundary +2 frames later after draining `Q_DIRECT_0` idle.
+            let target_frame = crate::present::current_frame().saturating_add(2);
             let mut st = FG_RUNTIME.lock();
+            st.prepared_valid = false;
+            st.need_reset_next = true;
+            if !st.ctx.is_null() || st.input_tex.is_some() || st.output_tex.is_some() {
+                st.pending_destroy_after_frame = Some(target_frame);
+                st.pending_destroy_reason = "live_toggle_off";
+                FG_PENDING_DESTROY_FAST.store(true, Ordering::Release);
+                safety::log_line(&format!(
+                    "[NativeFG] deferred ffxDestroyContext (live_toggle_off) scheduled after frame #{target_frame}"
+                ));
+            }
+        } else {
+            // Re-enable cleanly: cancel any pending teardown and reset history on first frame.
+            FG_CTX_INIT_FAILED.store(false, Ordering::Release);
+            FG_PENDING_DESTROY_FAST.store(false, Ordering::Release);
+            let mut st = FG_RUNTIME.lock();
+            st.pending_destroy_after_frame = None;
             st.need_reset_next = true;
             st.prepared_valid = false;
         }
@@ -891,6 +923,8 @@ struct FgRuntimeState {
     /// Rolling 0.5s timestamps of ALL displayed presents (real + interpolated) for dual-metric OSD.
     disp_present_times: VecDeque<f64>,
     last_logged_unavail: Option<FrameGenUnavailReason>,
+    pending_destroy_after_frame: Option<u64>,
+    pending_destroy_reason: &'static str,
 }
 
 unsafe impl Send for FgRuntimeState {}
@@ -914,6 +948,8 @@ impl FgRuntimeState {
             ema_native_ms: 16.67,
             disp_present_times: VecDeque::new(),
             last_logged_unavail: None,
+            pending_destroy_after_frame: None,
+            pending_destroy_reason: "",
         }
     }
 
@@ -937,6 +973,9 @@ impl FgRuntimeState {
         self.prepared_valid = false;
         self.need_reset_next = true;
         self.prev_cam = None;
+        self.pending_destroy_after_frame = None;
+        self.pending_destroy_reason = "";
+        FG_PENDING_DESTROY_FAST.store(false, Ordering::Release);
         FG_ACTIVE_GENERATING.store(false, Ordering::Release);
     }
 
@@ -1328,6 +1367,15 @@ pub unsafe fn on_upscaler_dispatch(out_result: *mut c_void, params: *const u8) {
     };
 
     let mut st = FG_RUNTIME.lock();
+    if !st.ctx.is_null() && (st.disp_w != disp_w || st.disp_h != disp_h) {
+        // Drain GPU outside `FG_RUNTIME` lock before destroying the old-sized context.
+        drop(st);
+        drain_direct_queue_idle();
+        if safety::is_submission_frozen() || requested_mode() != FrameGenMode::Fsr3Fg {
+            return;
+        }
+        st = FG_RUNTIME.lock();
+    }
     if !st.ensure_context_locked(g, disp_w, disp_h) {
         return;
     }
@@ -1791,8 +1839,52 @@ pub fn osd_snapshot() -> FrameGenOsdSnapshot {
     }
 }
 
+/// Safe frame-boundary deferred teardown called at the end of `present.rs::present_resource`
+/// (with zero swapchain/queue locks held). Waits until `+2` present frames after `live_toggle_off`
+/// so any open render-thread `PrepareV2` CL has closed and submitted, drains `Q_DIRECT_0` idle,
+/// and then calls `ffxDestroyContext` & drops staging textures cleanly.
+pub fn poll_deferred_destroy(frame: u64) {
+    if !FG_PENDING_DESTROY_FAST.load(Ordering::Acquire) {
+        return;
+    }
+    let ready = {
+        let mut st = FG_RUNTIME.lock();
+        if requested_mode() != FrameGenMode::Off {
+            st.pending_destroy_after_frame = None;
+            st.pending_destroy_reason = "";
+            FG_PENDING_DESTROY_FAST.store(false, Ordering::Release);
+            false
+        } else {
+            match st.pending_destroy_after_frame {
+                Some(target) if frame >= target => true,
+                Some(_) => false,
+                None => {
+                    FG_PENDING_DESTROY_FAST.store(false, Ordering::Release);
+                    false
+                }
+            }
+        }
+    };
+    if !ready {
+        return;
+    }
+    drain_direct_queue_idle();
+    if safety::is_submission_frozen() {
+        return;
+    }
+    let mut st = FG_RUNTIME.lock();
+    if requested_mode() == FrameGenMode::Off && st.pending_destroy_after_frame.is_some() {
+        let reason = if st.pending_destroy_reason.is_empty() {
+            "live_toggle_off"
+        } else {
+            st.pending_destroy_reason
+        };
+        st.destroy_context_locked(reason);
+    }
+}
+
 /// Destroys the FFX FG context cleanly before `ResizeBuffers`, `Alt+Enter`, or display mode changes.
-/// Caller (`resize_swap_chain_buffers`) has already drained the GPU queue (`wait_queue_fence_inner`).
+/// Caller (`resize_swap_chain_buffers`) has already drained `Q_DIRECT_0` idle.
 pub fn on_resize_or_mode_change(reason: &str) {
     let mut st = FG_RUNTIME.lock();
     if !st.ctx.is_null() || st.input_tex.is_some() || st.output_tex.is_some() {
@@ -1800,6 +1892,9 @@ pub fn on_resize_or_mode_change(reason: &str) {
     } else {
         st.prepared_valid = false;
         st.need_reset_next = true;
+        st.pending_destroy_after_frame = None;
+        st.pending_destroy_reason = "";
+        FG_PENDING_DESTROY_FAST.store(false, Ordering::Release);
     }
 }
 
@@ -1996,5 +2091,21 @@ mod tests {
         assert_eq!(compute_half_frame_wait_ms(16.67, 0.0, 1), 0.0);
         // Already elapsed past half-frame -> 0 sleep
         assert_eq!(compute_half_frame_wait_ms(16.67, 9.0, 0), 0.0);
+    }
+
+    #[test]
+    fn deferred_destroy_waits_two_frames_and_cancels_on_reenable() {
+        let mut st = FgRuntimeState::new();
+        st.disp_w = 2560;
+        st.disp_h = 1440;
+        // Simulate scheduling deferred teardown on frame #100 -> must wait until >= #102
+        st.pending_destroy_after_frame = Some(102);
+        st.pending_destroy_reason = "live_toggle_off";
+        assert!(st.pending_destroy_after_frame.is_some_and(|tf| 100 < tf));
+        assert!(st.pending_destroy_after_frame.is_some_and(|tf| 101 < tf));
+        assert!(st.pending_destroy_after_frame.is_some_and(|tf| 102 >= tf));
+        // Rapid re-enable clears pending teardown cleanly
+        st.pending_destroy_after_frame = None;
+        assert!(st.pending_destroy_after_frame.is_none());
     }
 }

@@ -2852,9 +2852,15 @@ pub unsafe extern "system" fn gta6_native_wnd_proc(
 }
 
 fn resize_swap_chain_buffers(g: &device::NativeGpu, sc: &mut SwapChainState) {
-    let max_fv = sc.present_fences.iter().copied().max().unwrap_or(0);
-    if max_fv > 0 {
-        device::wait_queue_fence_inner(0, max_fv, false);
+    let mut drain_fv = sc.present_fences.iter().copied().max().unwrap_or(0);
+    if !safety::is_submission_frozen() {
+        let cur_fv = device::signal_main_fence();
+        if cur_fv > drain_fv {
+            drain_fv = cur_fv;
+        }
+    }
+    if drain_fv > 0 {
+        device::wait_queue_fence_inner(0, drain_fv, false);
         if safety::is_submission_frozen() {
             return;
         }
@@ -5803,6 +5809,7 @@ pub fn present_resource(src: Option<&ID3D12Resource>, ui: Option<&ID3D12Resource
     PERF_PRESENT_US.fetch_add(t_pres.elapsed().as_micros() as u64, Ordering::Relaxed);
 
     let t_post = crate::stutter::io_tex_enabled().then(Instant::now);
+    crate::framegen::poll_deferred_destroy(frame);
     retire::drain();
     crate::pipeline::trim_pso_lru_periodic();
     let _ = tex_cooked::reclaim_retired(frame);

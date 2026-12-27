@@ -35,10 +35,19 @@ pub const CSETTINGS_SIZE: usize = 0x6F8;
 
 const RVA_APPLY_GRAPHICS_SETTINGS: usize = 0x0224_34a0;
 const RVA_NEEDS_RESET: usize = 0x0224_48c0;
-const RVA_APPLY_PENDING_SETTINGS: usize = 0x0224_29d0;
 const RVA_REBUILD_ALL_SAMPLERS: usize = 0x0247_5f80;
 const RVA_DOF_MANAGER_PTR: usize = 0x09e2_4e70;
 const RVA_DOF_IMPL_PTR: usize = 0x07b9_43c8;
+/// `g_DeviceResetMgr` singleton (`0x075de450`, vtable `0x061ecc90`):
+/// - `vtable[+0x98]` (`0x02473670`): `RequestDeviceReset()` -> sets `[0x075de420] = 1`
+/// - `vtable[+0xa0]` (`0x02473680`): `IsDeviceResetPending()` -> reads `[0x075de420]`
+/// - `vtable[+0x80]` (`0x02473560`): `ExecuteDeviceReset()` -> GPU idle (`0x00126880`),
+///   then invokes all 48 reset callbacks registered in `0x021b7a40` (`cb#0` = `0x02247760`
+///   -> `CSettingsManager::ApplyPendingSettings 0x022429d0`, ..., `cb#11` = `0x03292f80`
+///   -> `0x00cc38a0` CSM/alpha-tinted/ptfx RT rebuild).
+const RVA_DEVICE_RESET_MGR: usize = 0x075d_e450;
+const RVA_DEVICE_RESET_IN_PROGRESS: usize = 0x075d_e421;
+const RVA_REQUEST_DEVICE_RESET: usize = 0x0247_3670;
 
 unsafe extern "system" {
     fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
@@ -1923,6 +1932,15 @@ pub unsafe fn apply_active_graphics_to_csettings(mgr: *mut c_void, settings: *mu
     if IN_LIVE_RUNTIME_APPLY.load(Ordering::Acquire) {
         return 0;
     }
+    if !mgr.is_null()
+        && settings == unsafe { (mgr as *mut u8).add(0x1638) }
+        && PENDING_LIVE_DEVICE_RESET.swap(false, Ordering::AcqRel)
+    {
+        safety::log_line(
+            "[PcSettings][Live] ExecuteDeviceReset cb#0 -> ApplyPendingSettings(0x022429d0) synced cleanly",
+        );
+        return 0;
+    }
     let live_only = crate::present::current_frame() > 0;
 
     let cfg = active_settings();
@@ -2216,42 +2234,40 @@ pub fn diag_tick_live_switch(exe_base: usize, wf_cur: u64, anchor_sec: f64) {
         // Apply our single override into pending_cs
         apply_single_cfg_to_raw(pending_cs, &temp_cfg);
 
-        // Query RAGE's native NeedsReset (0x022448c0)
+        // Query RAGE's native NeedsReset (0x022448c0) plus the 3 CSM alpha/ptfx RT fields
+        // (`0x59c`/`0x5a0`/`0x5a9`) that `0x00cc38a0` (`cb#11`) uses to allocate/destroy `[0x084dcc18]`.
         let mut needs_reset: u8 = 0;
         let fn_needs_reset: unsafe extern "C" fn(*mut u8, *const u8, *const u8) =
             std::mem::transmute(exe_base + RVA_NEEDS_RESET);
         fn_needs_reset(&mut needs_reset, active_gfx, pending_cs.add(0x450));
+        let csm_rt_changed = csm_alpha_ptfx_rt_fields_changed(mgr_ptr.add(0x848), pending_cs);
 
-        if needs_reset == 0 || !plan.trigger_reset {
+        if (needs_reset == 0 && !csm_rt_changed) || !plan.trigger_reset {
             // Immediate apply: write into active CGraphicsSettings + call ApplyGraphicsSettings(0x022434a0)
             apply_single_cfg_to_raw(mgr_ptr.add(0x848), &temp_cfg);
             let fn_apply: unsafe extern "C" fn(*mut u8, u8) =
                 std::mem::transmute(exe_base + RVA_APPLY_GRAPHICS_SETTINGS);
             fn_apply(active_gfx, 1);
             safety::log_line(&format!(
-                "[DIAG_LIVE_SWITCH] step={}/{} {}={val_str} needs_reset={needs_reset} path=ApplyGraphicsSettings(0x022434a0) DONE",
+                "[DIAG_LIVE_SWITCH] step={}/{} {}={val_str} needs_reset={needs_reset} csm_rt={} path=ApplyGraphicsSettings(0x022434a0) DONE",
                 step + 1,
                 plan.cycles,
-                plan.field
+                plan.field,
+                u8::from(csm_rt_changed)
             ));
         } else {
-            // Frame Reset via RAGE native ApplyPendingSettings (0x022429d0)
+            // Synchronized Frame Reset via RAGE's native `g_DeviceResetMgr->RequestDeviceReset`
+            // (`0x02473670`), identical to `CSettingsManager::RequestApplySettings (0x02244bf0)`.
             *mgr_ptr.add(0x248b) = 1;
             *mgr_ptr.add(0x2489) = 1;
+            PENDING_LIVE_DEVICE_RESET.store(true, Ordering::Release);
+            request_native_device_reset(exe_base);
             safety::log_line(&format!(
-                "[DIAG_LIVE_SWITCH] step={}/{} {}={val_str} needs_reset=1 calling native ApplyPendingSettings(0x022429d0)...",
+                "[DIAG_LIVE_SWITCH] step={}/{} {}={val_str} needs_reset={needs_reset} csm_rt={} queued native RequestDeviceReset(0x02473670)",
                 step + 1,
                 plan.cycles,
-                plan.field
-            ));
-            let fn_pending: unsafe extern "C" fn(*mut u8) =
-                std::mem::transmute(exe_base + RVA_APPLY_PENDING_SETTINGS);
-            fn_pending(mgr_ptr);
-            safety::log_line(&format!(
-                "[DIAG_LIVE_SWITCH] step={}/{} {}={val_str} needs_reset=1 ApplyPendingSettings(0x022429d0) DONE",
-                step + 1,
-                plan.cycles,
-                plan.field
+                plan.field,
+                u8::from(csm_rt_changed)
             ));
         }
     }
@@ -3279,6 +3295,45 @@ struct PendingLiveApply {
 static ROLLBACK_STATE: Mutex<DisplayRollbackMachine> = Mutex::new(DisplayRollbackMachine::inactive());
 static PENDING_LIVE_APPLY: Mutex<Option<PendingLiveApply>> = Mutex::new(None);
 static IN_LIVE_RUNTIME_APPLY: AtomicBool = AtomicBool::new(false);
+static PENDING_LIVE_DEVICE_RESET: AtomicBool = AtomicBool::new(false);
+
+/// Checks the 3 CSM alpha/particle fields (`0x59c`/`0x5a0`/`0x5a9`) read by `0x00cc38a0`
+/// (`cb#11` `0x03292f80`) to create or destroy `[exe + 0x084dcc18]` that RAGE's `NeedsReset
+/// (0x022448c0)` omits. Changing any of these without a synchronized Device Reset leaves
+/// `[0x084dcc18] == NULL` while `[0x084dda00] & 0x20` flips to 1, causing `0xC0000005` (`READ 0x8`)
+/// at `+0x7b5799`.
+unsafe fn csm_alpha_ptfx_rt_fields_changed(active_cs: *const u8, pending_cs: *const u8) -> bool {
+    if active_cs.is_null() || pending_cs.is_null() {
+        return false;
+    }
+    unsafe {
+        *(active_cs.add(0x59c) as *const i32) != *(pending_cs.add(0x59c) as *const i32)
+            || *active_cs.add(0x5a0) != *pending_cs.add(0x5a0)
+            || *active_cs.add(0x5a9) != *pending_cs.add(0x5a9)
+    }
+}
+
+/// Triggers RAGE's native synchronized Device Reset (`g_DeviceResetMgr->vtable[+0x98]`,
+/// `0x02473670` -> sets `[exe + 0x075de420] = 1`), matching `CSettingsManager::RequestApplySettings
+/// (0x02244bf0)` verbatim. On the next safe frame boundary (`0x03d97300 -> 0x023ca960` stops
+/// worker threads, then `0x023cf210`/`0x023cf4c0 -> ExecuteDeviceReset 0x02473560` waits GPU idle
+/// via `0x00126880` and invokes `cb#0` `ApplyPendingSettings 0x022429d0` followed by `cb#1..cb#47`
+/// including `cb#11` `0x03292f80 -> 0x00cc38a0`).
+unsafe fn request_native_device_reset(exe_base: usize) {
+    let mgr_obj = (exe_base + RVA_DEVICE_RESET_MGR) as *mut *const usize;
+    let vt = unsafe { *mgr_obj };
+    if !vt.is_null() {
+        let fn_addr = unsafe { *vt.add(0x98 / std::mem::size_of::<usize>()) };
+        if fn_addr != 0 {
+            let fn_req: unsafe extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(fn_addr) };
+            unsafe { fn_req(mgr_obj as *mut c_void) };
+            return;
+        }
+    }
+    let fn_req: unsafe extern "C" fn(*mut c_void) =
+        unsafe { std::mem::transmute(exe_base + RVA_REQUEST_DEVICE_RESET) };
+    unsafe { fn_req(mgr_obj as *mut c_void) };
+}
 
 fn boot_flat_snapshot() -> PcSettingsFlatC {
     let defs = series_x_defaults_flat();
@@ -3404,13 +3459,16 @@ pub fn tick_live_runtime(exe_base: usize) {
         execute_display_revert(prev, "15s_timeout");
     }
 
-    // 2. Drain pending live apply on RAGE render thread
-    let Some(req) = PENDING_LIVE_APPLY.lock().take() else {
-        return;
-    };
+    // 2. Drain pending live apply (defer by 1 frame if ExecuteDeviceReset is already in flight)
     if exe_base == 0 {
         return;
     }
+    if unsafe { *((exe_base + RVA_DEVICE_RESET_IN_PROGRESS) as *const u8) } != 0 {
+        return;
+    }
+    let Some(req) = PENDING_LIVE_APPLY.lock().take() else {
+        return;
+    };
 
     if req.update_dof {
         unsafe {
@@ -3443,25 +3501,31 @@ pub fn tick_live_runtime(exe_base: usize) {
             let fn_needs_reset: unsafe extern "C" fn(*mut u8, *const u8, *const u8) =
                 std::mem::transmute(exe_base + RVA_NEEDS_RESET);
             fn_needs_reset(&mut needs_reset, active_gfx, pending_cs.add(0x450));
+            let csm_rt_changed = csm_alpha_ptfx_rt_fields_changed(active_cs, pending_cs);
 
-            if needs_reset != 0 || req.force_frame_reset {
+            if needs_reset != 0 || csm_rt_changed || req.force_frame_reset {
+                // Stage pending_cs (`mgr+0x1638`) and trigger RAGE's native synchronized Device Reset
+                // (`g_DeviceResetMgr->RequestDeviceReset 0x02473670`) instead of calling
+                // `ApplyPendingSettings(0x022429d0)` off-sync on the Present thread. That guarantees
+                // render/update worker threads pause at the frame barrier and ALL 48 subsystem reset
+                // callbacks (`cb#0` ApplyPendingSettings .. `cb#11` CSM RT rebuild .. `cb#47`) run
+                // atomically in dependency order with zero NULL RT races.
                 *mgr_ptr.add(0x248b) = 1;
                 *mgr_ptr.add(0x2489) = 1;
+                PENDING_LIVE_DEVICE_RESET.store(true, Ordering::Release);
+                request_native_device_reset(exe_base);
                 safety::log_line(&format!(
-                    "[PcSettings][Live] applying via Frame Reset ApplyPendingSettings(0x022429d0) (needs_reset={needs_reset} force={})",
+                    "[PcSettings][Live] queued native RequestDeviceReset(0x02473670) (needs_reset={needs_reset} csm_rt={} force={})",
+                    u8::from(csm_rt_changed),
                     u8::from(req.force_frame_reset)
                 ));
-                let fn_pending: unsafe extern "C" fn(*mut u8) =
-                    std::mem::transmute(exe_base + RVA_APPLY_PENDING_SETTINGS);
-                IN_LIVE_RUNTIME_APPLY.store(true, Ordering::Release);
-                fn_pending(mgr_ptr);
-                IN_LIVE_RUNTIME_APPLY.store(false, Ordering::Release);
-                safety::log_line("[PcSettings][Live] ApplyPendingSettings(0x022429d0) DONE");
             } else {
                 write_flat_non_restart_to_csettings(active_cs, &req.flat);
                 let fn_apply: unsafe extern "C" fn(*mut u8, u8) =
                     std::mem::transmute(exe_base + RVA_APPLY_GRAPHICS_SETTINGS);
+                IN_LIVE_RUNTIME_APPLY.store(true, Ordering::Release);
                 fn_apply(active_gfx, 1);
+                IN_LIVE_RUNTIME_APPLY.store(false, Ordering::Release);
                 safety::log_line(
                     "[PcSettings][Live] applied via Immediate ApplyGraphicsSettings(0x022434a0) DONE",
                 );
@@ -4086,5 +4150,32 @@ mod tests {
         assert_eq!(v2_def.graphics.csm_quality, None);
         assert_eq!(v2_def.graphics.global_illumination_quality, None);
         assert_eq!(v2_def.graphics.bvh_quality, None);
+    }
+
+    #[test]
+    fn csm_alpha_ptfx_rt_fields_trigger_device_reset_detection() {
+        let mut a = vec![0u8; CSETTINGS_SIZE];
+        let mut b = vec![0u8; CSETTINGS_SIZE];
+        unsafe {
+            assert!(!csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
+            // Changing alpha_tinted_shad (+0x5a0) triggers RT rebuild reset
+            b[0x5a0] = 1;
+            assert!(csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
+            b[0x5a0] = 0;
+            // Changing ptfx_shad (+0x5a9) triggers RT rebuild reset
+            b[0x5a9] = 1;
+            assert!(csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
+            b[0x5a9] = 0;
+            // Changing alpha_shad_quality (+0x59c) triggers RT rebuild reset
+            *(b.as_mut_ptr().add(0x59c) as *mut i32) = 2;
+            assert!(csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
+            // Matching non-zero values do not spuriously trigger
+            *(a.as_mut_ptr().add(0x59c) as *mut i32) = 2;
+            a[0x5a0] = 1;
+            b[0x5a0] = 1;
+            a[0x5a9] = 1;
+            b[0x5a9] = 1;
+            assert!(!csm_alpha_ptfx_rt_fields_changed(a.as_ptr(), b.as_ptr()));
+        }
     }
 }
