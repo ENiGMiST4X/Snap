@@ -1255,7 +1255,7 @@ impl GfxField {
             Self::TaaQuality => "调整原生 TAA 抗锯齿采样质量。为保护时间全局光照与反射稳定性，最低限定为标准 (1)，禁止完全关闭。",
             Self::SharpenEnabled => "开关原生 TAA 后期锐化通道（CSettings +0x5b0）。关闭时下方 TAA 锐化强度滑块将置灰。",
             Self::TaaSharpenIntensity => "调整原生 TAA 后期锐化强度（CSettings +0x2c8，默认 1.00，最高 4.00）。",
-            Self::GlobalIllumination => "调整光线追踪全局光照 (RTGI) 质量（0 低 / 1 中[默认] / 2 高）。因实测极高 (3) 存在反射色彩异常，已在安全门禁中封顶为高 (2)。",
+            Self::GlobalIllumination => "调整光线追踪全局光照与反射 (RTGI/SR) 质量（0 低 / 1 中[默认] / 2 高 / 3 极高：全分辨率 RT 反射）。切换至或退出极高 (3) 需重启游戏生效，1440p 约额外占用 420 MB 显存。",
             Self::AmbientLighting => "调整环境光照与间接环境遮蔽质量，降低档位可释放部分 GPU 像素开销。",
             Self::LightingQuality => "调整场景主光源与局部光照计算质量，低档在复杂城市场景可显著节省 GPU 耗时。",
             Self::TimecycleQuality => "调整天气系统与昼夜时间周期光照采样精度。",
@@ -1537,9 +1537,9 @@ pub fn apply_quick_preset(dst: &mut PcSettingsFlatC, defs: &PcSettingsFlatC, pre
             dst.preset_id = 3;
         }
         4 => {
-            // Ultra*: verified safe upgrades ONLY (GI clamped to 2, wat_wave locked to 2!)
+            // Ultra: keeps GI at 2 by default (users may opt in to GI=3 full-res RT manually); wat_wave locked to 2.
             dst.preset_id = 4;
-            dst.global_illumination_quality = 2; // GI=3 hard-blocked!
+            dst.global_illumination_quality = 2;
             dst.ambient_lighting_quality = 3;
             dst.lighting_quality = 3;
             dst.timecycle_quality = 3;
@@ -1598,7 +1598,7 @@ pub fn apply_quick_preset(dst: &mut PcSettingsFlatC, defs: &PcSettingsFlatC, pre
         }
     }
     dst.water_surface_wave_sim_quality = 2;
-    dst.global_illumination_quality = dst.global_illumination_quality.clamp(0, 2);
+    dst.global_illumination_quality = dst.global_illumination_quality.clamp(0, 3);
 }
 
 // ============================================================================
@@ -1972,7 +1972,7 @@ impl GfxSettingsUiState {
                 (s.frame_gen_mode.min(max), max)
             }
             GfxField::TaaQuality => ((s.taa_quality.clamp(1, 2) - 1) as u32, 1),
-            GfxField::GlobalIllumination => (s.global_illumination_quality.clamp(0, 2) as u32, 2),
+            GfxField::GlobalIllumination => (s.global_illumination_quality.clamp(0, 3) as u32, 3),
             GfxField::AmbientLighting => (s.ambient_lighting_quality.clamp(0, 3) as u32, 3),
             GfxField::LightingQuality => (s.lighting_quality.clamp(0, 3) as u32, 3),
             GfxField::TimecycleQuality => (s.timecycle_quality.clamp(0, 3) as u32, 3),
@@ -2165,7 +2165,8 @@ impl GfxSettingsUiState {
             GfxField::GlobalIllumination => match opt_val {
                 0 => "低".into(),
                 1 => "中".into(),
-                _ => "高".into(),
+                2 => "高".into(),
+                _ => "极高 (全分辨率 RT)".into(),
             },
             GfxField::AmbientLighting
             | GfxField::LightingQuality
@@ -2354,7 +2355,7 @@ impl GfxSettingsUiState {
             }
             GfxField::TaaQuality => self.staged.taa_quality = (idx.min(1) + 1) as i32,
             GfxField::GlobalIllumination => {
-                self.staged.global_illumination_quality = idx.min(2) as i32;
+                self.staged.global_illumination_quality = idx.min(3) as i32;
             }
             GfxField::AmbientLighting => self.staged.ambient_lighting_quality = idx.min(3) as i32,
             GfxField::LightingQuality => self.staged.lighting_quality = idx.min(3) as i32,
@@ -2798,7 +2799,15 @@ impl GfxSettingsUiState {
             let mut out = String::with_capacity(320);
             out.push_str(f.zh_summary());
             out.push('\n');
-            out.push_str(&format!("生效方式：{}", f.apply_class().badge()));
+            let badge = if f == GfxField::GlobalIllumination
+                && (self.staged.global_illumination_quality == 3
+                    || self.boot.global_illumination_quality == 3)
+            {
+                "需重启游戏（低/中/高可帧边界重建）"
+            } else {
+                f.apply_class().badge()
+            };
+            out.push_str(&format!("生效方式：{badge}"));
             if f == GfxField::RenderScalePct {
                 let rw = (((self.staged.width as f32) * (self.staged.render_scale_pct as f32) / 100.0).round() as u32) & !1;
                 let rh = (((self.staged.height as f32) * (self.staged.render_scale_pct as f32) / 100.0).round() as u32) & !1;
@@ -4297,11 +4306,14 @@ mod tests {
         assert_eq!(st.staged.water_surface_wave_sim_quality, 2);
         assert!(st.has_unapplied());
 
-        // Attempting GI=3 via stepper clamps to 2 (max=2)
+        // GI=3 (full-res RT specular reflections) is selectable via stepper (max=3, clamps >3 to 3)
         let (_cur, gi_max) = st.stepper_spec(GfxField::GlobalIllumination);
-        assert_eq!(gi_max, 2);
+        assert_eq!(gi_max, 3);
+        st.set_stepper_index(GfxField::GlobalIllumination, 3);
+        assert_eq!(st.staged.global_illumination_quality, 3);
+        assert!(st.format_stepper_value(GfxField::GlobalIllumination).contains("全分辨率"));
         st.set_stepper_index(GfxField::GlobalIllumination, 99);
-        assert_eq!(st.staged.global_illumination_quality, 2);
+        assert_eq!(st.staged.global_illumination_quality, 3);
 
         // WaterWaveSimLocked is read-only (enabled=false, max=0, value locked=2)
         assert!(!st.is_field_enabled(GfxField::WaterWaveSimLocked));

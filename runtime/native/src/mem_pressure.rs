@@ -86,17 +86,55 @@ fn effective_vram_budget(local_budget: u64, diag_budget_cap: u64) -> u64 {
     }
 }
 
-/// Returns `true` when local DXGI VRAM usage is >= 75% of the effective budget (respecting
-/// `GTA6_DIAG_PRESSURE_BUDGET_MB`). Used to distinguish real VRAM tightness from soft RAM-only
-/// `Moderate` dips so 16+ GiB GPUs with 6+ GiB free VRAM do not nuke spare/idle VRAM heaps.
+/// Minimum free local VRAM headroom (2.5 GiB) below which percentage-based `Moderate` /
+/// `local_vram_tight` pressure engages. On 16+ GiB GPUs (or when WDDM transiently narrows the
+/// DXGI budget to ~12-14 GiB), `75%-80%` usage still leaves `3.0-3.5 GiB` of free DXGI budget
+/// (and `5.5-6.8 GiB` physical VRAM), so tripping `Moderate` caused needless heap/cache wipes.
+/// An unconditional `>= 85%` backstop still protects all GPUs regardless of capacity.
+const VRAM_TIGHT_HEADROOM_BYTES: u64 = 2_560 * MIB;
+const VRAM_HOLD_HEADROOM_BYTES: u64 = 2_816 * MIB;
+
+/// Pure evaluator for local VRAM tightness: `true` when usage reaches `>= 85%` of effective
+/// budget, OR `>= 75%` with less than `2.5 GiB` of free headroom.
+#[inline]
+pub fn is_local_vram_tight_eval(local_usage: u64, local_budget: u64, diag_budget_cap: u64) -> bool {
+    let budget = effective_vram_budget(local_budget, diag_budget_cap);
+    if budget == 0 {
+        return false;
+    }
+    let pct = local_usage.saturating_mul(100) / budget;
+    let free = budget.saturating_sub(local_usage);
+    pct >= 85 || (pct >= 75 && free < VRAM_TIGHT_HEADROOM_BYTES)
+}
+
+/// Returns `true` when local DXGI VRAM is genuinely tight (`>= 85%`, or `>= 75%` with `< 2.5 GiB`
+/// free effective budget, respecting `GTA6_DIAG_PRESSURE_BUDGET_MB`). Preserves full protection
+/// on 8/12 GiB GPUs while preventing false-positive heap/mip wipes on 16+ GiB GPUs with 3+ GiB
+/// free headroom during transient WDDM budget narrowing.
 #[inline]
 pub fn is_local_vram_tight() -> bool {
-    let usage = LAST_LOCAL_USAGE.load(Ordering::Relaxed);
-    let budget = effective_vram_budget(
+    is_local_vram_tight_eval(
+        LAST_LOCAL_USAGE.load(Ordering::Relaxed),
         LAST_LOCAL_BUDGET.load(Ordering::Relaxed),
         diag_pressure_budget_bytes(),
-    );
-    budget > 0 && usage.saturating_mul(100) / budget >= 75
+    )
+}
+
+/// Pure evaluator for host system RAM / OS commit tightness (`avail_phys < 4.5 GiB` or
+/// `avail_pagefile < 2.25 GiB`). Used so host-RAM-only caches (`PsoLru`, `dxr_geom_sidecar`
+/// predecode cache) are only shed on `Moderate` when host RAM/commit is actually constrained.
+#[inline]
+pub fn is_sys_ram_tight_eval(avail_phys: u64, avail_pagefile: u64) -> bool {
+    (avail_phys > 0 && avail_phys < 4_608 * MIB)
+        || (avail_pagefile > 0 && avail_pagefile < 2_304 * MIB)
+}
+
+#[inline]
+pub fn is_sys_ram_tight() -> bool {
+    is_sys_ram_tight_eval(
+        LAST_AVAIL_PHYS.load(Ordering::Relaxed),
+        LAST_AVAIL_PAGEFILE.load(Ordering::Relaxed),
+    )
 }
 
 /// Default PC Mip-stream record retention floor (ms) when `PressureLevel::Normal`.
@@ -128,15 +166,33 @@ pub fn configured_tex_stream_retain_ms() -> u32 {
     })
 }
 
-/// Active PC Mip-stream retention floor (ms): returns configured retention when VRAM/RAM pressure
-/// is `Normal`, and `0` (vanilla Xbox timeout immediately) under `Moderate`/`High`/`Critical`.
+/// Softened Mip-stream retention floor (ms) under `PressureLevel::Moderate` so moderate pressure
+/// gracefully trims retention without collapsing straight to vanilla 500 ms thrash; `High`/`Critical`
+/// revert immediately to `0` (vanilla Xbox timeout).
+pub const MODERATE_TEX_STREAM_RETAIN_MS: u32 = 2_500;
+
+#[inline]
+pub const fn tex_stream_retain_floor_ms_eval(level: PressureLevel, configured_ms: u32) -> u32 {
+    match level {
+        PressureLevel::Normal => configured_ms,
+        PressureLevel::Moderate => {
+            let half = configured_ms / 2;
+            if half < MODERATE_TEX_STREAM_RETAIN_MS {
+                half
+            } else {
+                MODERATE_TEX_STREAM_RETAIN_MS
+            }
+        }
+        PressureLevel::High | PressureLevel::Critical => 0,
+    }
+}
+
+/// Active PC Mip-stream retention floor (ms): full configured retention on `Normal`, softened
+/// retention (`min(configured/2, 2500)` ms) on `Moderate`, and `0` (vanilla Xbox timeout) on
+/// `High`/`Critical`.
 #[inline]
 pub fn tex_stream_retain_floor_ms() -> u32 {
-    if CURRENT_LEVEL.load(Ordering::Relaxed) == PressureLevel::Normal as u8 {
-        configured_tex_stream_retain_ms()
-    } else {
-        0
-    }
+    tex_stream_retain_floor_ms_eval(level(), configured_tex_stream_retain_ms())
 }
 
 /// Pure evaluator for `tex_stream_records_expire_q` (`0x04e467d0`): preserves immediate expiry
@@ -449,6 +505,11 @@ pub fn classify_pressure_with_commit(
     } else {
         0
     };
+    let vram_free = eff_budget.saturating_sub(local_usage);
+    let vram_tight = eff_budget > 0
+        && (vram_pct >= 85 || (vram_pct >= 75 && vram_free < VRAM_TIGHT_HEADROOM_BYTES));
+    let vram_moderate = eff_budget > 0
+        && (vram_pct >= 85 || (vram_pct >= 80 && vram_free < VRAM_TIGHT_HEADROOM_BYTES));
 
     // Upgrade thresholds:
     //   Critical: VRAM >= 97% OR avail_phys < 1024 MiB OR avail_pagefile < 1024 MiB
@@ -456,15 +517,15 @@ pub fn classify_pressure_with_commit(
     //             OR (VRAM >= 82% AND nonlocal >= 2048 MiB)
     //             OR (avail_phys < 4096 MiB AND nonlocal >= 2816 MiB)
     //             OR nonlocal >= 5120 MiB
-    //   Moderate: VRAM >= 80% OR avail_phys < 3072 MiB OR avail_pagefile < 2048 MiB
-    //             OR (VRAM >= 75% AND nonlocal >= 1600 MiB)
+    //   Moderate: (VRAM >= 85% OR (VRAM >= 80% AND free < 2.5 GiB))
+    //             OR avail_phys < 3072 MiB OR avail_pagefile < 2048 MiB
+    //             OR (vram_tight AND nonlocal >= 1600 MiB)
     //             OR (avail_phys < 4608 MiB AND nonlocal >= 2560 MiB)
     //             OR nonlocal >= 4096 MiB
-    // Gating normal NonLocal spillover (1.4-3.5 GiB) by local VRAM % (>= 75%/82%) or genuinely
-    // tight system RAM (< 4.5/4.0 GiB free) preserves full protection on 8/12 GiB GPUs and
-    // 16 GiB RAM PCs while preventing false-positive NORMAL -> MODERATE heap-wipe flapping on
-    // 32 GiB RAM + 16 GiB VRAM PCs during heavy city streaming (~5.8 GiB free RAM, ~60% VRAM,
-    // ~2.26 GiB NonLocal).
+    // Gating VRAM `Moderate` by both percentage AND `< 2.5 GiB` free headroom (with an
+    // unconditional `>= 85%` backstop) preserves identical protection on 8/12 GiB GPUs and
+    // 16 GiB RAM PCs while preventing false-positive `NORMAL -> MODERATE` heap/cache wipes on
+    // 16+ GiB GPUs when WDDM transiently narrows budget to ~12-14 GiB (leaving 3.0-3.5 GiB free).
     let raw = if vram_pct >= 97
         || (avail_phys > 0 && avail_phys < 1024 * MIB)
         || (avail_pagefile > 0 && avail_pagefile < 1024 * MIB)
@@ -478,10 +539,10 @@ pub fn classify_pressure_with_commit(
         || nonlocal_usage >= 5120 * MIB
     {
         PressureLevel::High
-    } else if vram_pct >= 80
+    } else if vram_moderate
         || (avail_phys > 0 && avail_phys < 3072 * MIB)
         || (avail_pagefile > 0 && avail_pagefile < 2048 * MIB)
-        || (vram_pct >= 75 && nonlocal_usage >= 1600 * MIB)
+        || (vram_tight && nonlocal_usage >= 1600 * MIB)
         || (avail_phys > 0 && avail_phys < 4608 * MIB && nonlocal_usage >= 2560 * MIB)
         || nonlocal_usage >= 4096 * MIB
     {
@@ -495,6 +556,10 @@ pub fn classify_pressure_with_commit(
     }
 
     // Hysteresis band (-4% VRAM / +256..512 MiB RAM / +256 MiB commit / -256..512 MiB NonLocal).
+    let vram_hold_moderate = eff_budget > 0
+        && (vram_pct >= 81 || (vram_pct >= 76 && vram_free < VRAM_HOLD_HEADROOM_BYTES));
+    let vram_hold_tight = eff_budget > 0
+        && (vram_pct >= 81 || (vram_pct >= 71 && vram_free < VRAM_HOLD_HEADROOM_BYTES));
     let hold_critical = vram_pct >= 93
         || (avail_phys > 0 && avail_phys < 1280 * MIB)
         || (avail_pagefile > 0 && avail_pagefile < 1280 * MIB);
@@ -504,10 +569,10 @@ pub fn classify_pressure_with_commit(
         || (vram_pct >= 78 && nonlocal_usage >= 1792 * MIB)
         || (avail_phys > 0 && avail_phys < 4608 * MIB && nonlocal_usage >= 2560 * MIB)
         || nonlocal_usage >= 4608 * MIB;
-    let hold_moderate = vram_pct >= 76
+    let hold_moderate = vram_hold_moderate
         || (avail_phys > 0 && avail_phys < 3328 * MIB)
         || (avail_pagefile > 0 && avail_pagefile < 2304 * MIB)
-        || (vram_pct >= 71 && nonlocal_usage >= 1344 * MIB)
+        || (vram_hold_tight && nonlocal_usage >= 1344 * MIB)
         || (avail_phys > 0 && avail_phys < 5120 * MIB && nonlocal_usage >= 2304 * MIB)
         || nonlocal_usage >= 3584 * MIB;
 
@@ -523,18 +588,36 @@ pub fn classify_pressure_with_commit(
     }
 }
 
-/// Target PSO LRU cap scaled solely by live pressure when `GTA6_PSO_LRU_CAP` is not user-pinned.
 #[inline]
-pub fn pso_lru_effective_cap(base_cap: usize, user_overridden: bool) -> usize {
+pub fn pso_lru_effective_cap_eval(
+    base_cap: usize,
+    user_overridden: bool,
+    level: PressureLevel,
+    sys_ram_tight: bool,
+) -> usize {
     if base_cap == 0 || user_overridden {
         return base_cap;
     }
-    match level() {
+    match level {
         PressureLevel::Normal => base_cap,
-        PressureLevel::Moderate => base_cap.min(2048),
-        PressureLevel::High => base_cap.min(1280),
+        // `PsoLru` consumes host RAM/commit, not local VRAM; on VRAM-only `Moderate` with ample
+        // host RAM, keep `base_cap` intact to avoid needless PSO evict/rebind stalls.
+        PressureLevel::Moderate => {
+            if sys_ram_tight {
+                base_cap.min(3072)
+            } else {
+                base_cap
+            }
+        }
+        PressureLevel::High => base_cap.min(1536),
         PressureLevel::Critical => base_cap.min(1024),
     }
+}
+
+/// Target PSO LRU cap scaled solely by live pressure when `GTA6_PSO_LRU_CAP` is not user-pinned.
+#[inline]
+pub fn pso_lru_effective_cap(base_cap: usize, user_overridden: bool) -> usize {
+    pso_lru_effective_cap_eval(base_cap, user_overridden, level(), is_sys_ram_tight())
 }
 
 #[inline]
@@ -651,7 +734,7 @@ pub fn poll_and_trim(frame: u64) {
         loc_usage, loc_budget, nl_usage, avail_phys, avail_pf, diag_cap, prev,
     );
     let eff_b = effective_vram_budget(loc_budget, diag_cap);
-    let vram_tight = eff_b > 0 && loc_usage.saturating_mul(100) / eff_b >= 75;
+    let vram_tight = is_local_vram_tight_eval(loc_usage, loc_budget, diag_cap);
     let mut up_s = UPGRADE_MODERATE_STREAK.load(Ordering::Relaxed);
     let mut dn_s = DOWNGRADE_STREAK.load(Ordering::Relaxed);
     let next = step_pressure_transition(prev, cand, vram_tight, &mut up_s, &mut dn_s);
@@ -959,14 +1042,18 @@ mod tests {
     fn pressure_thresholds_and_hysteresis_and_diag_cap() {
         let b16 = 15_000 * MIB;
         let ok_ram = 16_000 * MIB;
-        // Normal under 80%
+        // Normal under 80% (and at 80.7% on 15 GiB budget while >= 2.5 GiB headroom remains free)
         assert_eq!(
             classify_pressure(9_000 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Normal),
             PressureLevel::Normal
         );
-        // Moderate at >=80% VRAM
         assert_eq!(
             classify_pressure(12_100 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Normal),
+            PressureLevel::Normal
+        );
+        // Moderate once free headroom drops < 2.5 GiB (>= 80%) or >= 85% backstop
+        assert_eq!(
+            classify_pressure(12_500 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Normal),
             PressureLevel::Moderate
         );
         // High at >=90% VRAM
@@ -979,16 +1066,51 @@ mod tests {
             classify_pressure(14_600 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::High),
             PressureLevel::Critical
         );
-        // Hysteresis: at 78% VRAM, stays Moderate if prev was Moderate
+        // Hysteresis: holds Moderate while free < 2.75 GiB (>= 76%) or >= 81%
         assert_eq!(
-            classify_pressure(11_700 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Moderate),
+            classify_pressure(12_250 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Moderate),
             PressureLevel::Moderate
         );
-        // Drops to Normal below 76%
+        // Drops to Normal once headroom recovers >= 2.75 GiB and < 81%
         assert_eq!(
             classify_pressure(11_000 * MIB, b16, 600 * MIB, ok_ram, 0, PressureLevel::Moderate),
             PressureLevel::Normal
         );
+        // BUG #26 exact WDDM-narrowed 16 GiB GPU snapshots (3.0-3.5 GiB free DXGI budget at
+        // 75.0%-75.1%): MUST stay Normal and NOT report `is_local_vram_tight`.
+        assert!(!is_local_vram_tight_eval(10_475 * MIB, 13_941 * MIB, 0));
+        assert_eq!(
+            classify_pressure(10_475 * MIB, 13_941 * MIB, 2_760 * MIB, 8_168 * MIB, 0, PressureLevel::Normal),
+            PressureLevel::Normal
+        );
+        assert!(!is_local_vram_tight_eval(9_037 * MIB, 12_045 * MIB, 0));
+        assert_eq!(
+            classify_pressure(9_037 * MIB, 12_045 * MIB, 2_250 * MIB, 18_000 * MIB, 0, PressureLevel::Normal),
+            PressureLevel::Normal
+        );
+        // 12 GiB GPU (`11,200 MiB` budget): stays Normal at 75% (2.8 GiB free), enters Moderate
+        // once free drops below 2.5 GiB (8,700 MiB, 77.7%) with NonLocal spillover.
+        let b12 = 11_200 * MIB;
+        assert!(!is_local_vram_tight_eval(8_400 * MIB, b12, 0));
+        assert!(is_local_vram_tight_eval(8_700 * MIB, b12, 0));
+        assert_eq!(
+            classify_pressure(8_700 * MIB, b12, 1_700 * MIB, ok_ram, 0, PressureLevel::Normal),
+            PressureLevel::Moderate
+        );
+        // 8 GiB GPU (`7,200 MiB` budget): 75% leaves only 1.8 GiB free -> immediately tight.
+        assert!(is_local_vram_tight_eval(5_450 * MIB, 7_200 * MIB, 0));
+        // Softened Moderate mip retention & host-RAM-gated PSO LRU cap.
+        assert_eq!(tex_stream_retain_floor_ms_eval(PressureLevel::Normal, 6_000), 6_000);
+        assert_eq!(tex_stream_retain_floor_ms_eval(PressureLevel::Moderate, 6_000), 2_500);
+        assert_eq!(tex_stream_retain_floor_ms_eval(PressureLevel::Moderate, 2_000), 1_000);
+        assert_eq!(tex_stream_retain_floor_ms_eval(PressureLevel::High, 6_000), 0);
+        assert_eq!(pso_lru_effective_cap_eval(4096, false, PressureLevel::Moderate, false), 4096);
+        assert_eq!(pso_lru_effective_cap_eval(4096, false, PressureLevel::Moderate, true), 3072);
+        assert_eq!(pso_lru_effective_cap_eval(4096, false, PressureLevel::High, false), 1536);
+        assert_eq!(pso_lru_effective_cap_eval(4096, false, PressureLevel::Critical, false), 1024);
+        assert!(is_sys_ram_tight_eval(4_000 * MIB, 20_000 * MIB));
+        assert!(is_sys_ram_tight_eval(16_000 * MIB, 2_000 * MIB));
+        assert!(!is_sys_ram_tight_eval(8_168 * MIB, 16_000 * MIB));
         // Low available system RAM triggers Moderate/High/Critical independently
         assert_eq!(
             classify_pressure(4_000 * MIB, b16, 400 * MIB, 2_500 * MIB, 0, PressureLevel::Normal),

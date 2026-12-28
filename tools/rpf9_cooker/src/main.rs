@@ -268,6 +268,9 @@ enum Cmd {
         orig_shaders_rpf: PathBuf,
         #[arg(long)]
         dxil_pak: PathBuf,
+        /// Optional clean-room override G6DX v2 pack (`shaders.w{64,32}.src.pak`): checked before `--dxil-pak`
+        #[arg(long)]
+        override_pak: Option<PathBuf>,
         #[arg(long)]
         emb_dxil_pak: Option<PathBuf>,
         #[arg(long)]
@@ -288,6 +291,14 @@ enum Cmd {
     /// Export deterministic build-time compute shader `comp_prog_hash (u64) -> shader_name` TSV (`G6CN1`)
     /// directly from a cooked `shaders.rpf` / `shaders.w32.rpf` (`G6PR` + `SGD0`/`SGD2` `tables[5]`)
     ExportCompNames {
+        #[arg(long)]
+        rpf: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Export deterministic build-time graphics program `gfx_prog_hash (u64) -> VS/MS|PS|GS shader names` TSV (`G6GN1`)
+    /// directly from a cooked `shaders.rpf` / `shaders.w32.rpf` (`G6PR` + `SGD0`/`SGD2` effects/passes)
+    ExportGfxNames {
         #[arg(long)]
         rpf: PathBuf,
         #[arg(long)]
@@ -1924,6 +1935,7 @@ fn main() -> Result<()> {
         Cmd::CookShaders {
             orig_shaders_rpf,
             dxil_pak,
+            override_pak,
             emb_dxil_pak,
             manifest,
             out_rpf,
@@ -1936,6 +1948,7 @@ fn main() -> Result<()> {
                 &orig_shaders_rpf,
                 &cli.exe,
                 &dxil_pak,
+                override_pak.as_deref(),
                 emb_dxil_pak.as_deref(),
                 &manifest,
                 &out_rpf,
@@ -1954,6 +1967,11 @@ fn main() -> Result<()> {
             let t0 = Instant::now();
             cook_shaders::export_comp_names_from_rpf(&rpf, &out)?;
             println!("ExportCompNames OK in {:.2}s", t0.elapsed().as_secs_f64());
+        }
+        Cmd::ExportGfxNames { rpf, out } => {
+            let t0 = Instant::now();
+            cook_shaders::export_gfx_names_from_rpf(&rpf, &out)?;
+            println!("ExportGfxNames OK in {:.2}s", t0.elapsed().as_secs_f64());
         }
         Cmd::CookInputIcons { src, dst, level } => {
             let t0 = Instant::now();

@@ -755,9 +755,8 @@ pub fn parse_settings_json(text: &str) -> Result<(PcSettingsV2, bool), &'static 
             cfg.graphics.taa_sharpen_intensity = clamp_f32(v, 0.0, 4.0);
         }
         if let Some(v) = g.get("global_illumination_quality").or_else(|| g.get("gi_quality")) {
-            // Phase 2 RX 9070 A/B safety gate: GI=3 (Ultra) corrupts glass/car reflections
-            // to neon green and adds +6.26 ms GPU + 100 unshipped PSOs. Clamp safely to 0..=2.
-            cfg.graphics.global_illumination_quality = clamp_i32(v, 0, 2);
+            // 0=Low, 1=Med (Series X default), 2=High (half-res RT), 3=Ultra (full-res RT specular reflections).
+            cfg.graphics.global_illumination_quality = clamp_i32(v, 0, 3);
         }
         if let Some(v) = g.get("ambient_lighting_quality") {
             cfg.graphics.ambient_lighting_quality = clamp_i32(v, 0, 3);
@@ -1407,8 +1406,7 @@ pub fn apply_env_gfx_overrides(cfg: &mut PcSettingsV2, raw: &str) -> usize {
                 g.taa_sharpen_intensity = v.parse::<f32>().ok().filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 4.0))
             }
             "global_illumination_quality" | "gi" => {
-                // Phase 2 safety gate: GI=3 locked out (neon green reflection artifact on RX 9070).
-                g.global_illumination_quality = v.parse::<i32>().ok().map(|x| x.clamp(0, 2))
+                g.global_illumination_quality = v.parse::<i32>().ok().map(|x| x.clamp(0, 3))
             }
             "ambient_lighting_quality" => {
                 g.ambient_lighting_quality = v.parse::<i32>().ok().map(|x| x.clamp(0, 3))
@@ -2401,7 +2399,7 @@ pub struct PcSettingsFlatC {
     pub _pad_aa: [u8; 3],
     pub taa_sharpen_intensity: f32,
     // Lighting & GI (4)
-    pub global_illumination_quality: i32, // strictly 0..=2
+    pub global_illumination_quality: i32, // 0..=3 (3 = full-res RT specular reflections; crossing 3 requires restart)
     pub ambient_lighting_quality: i32,
     pub lighting_quality: i32,
     pub timecycle_quality: i32,
@@ -2638,7 +2636,7 @@ pub fn series_x_defaults_flat() -> PcSettingsFlatC {
         f.taa_sharpen_intensity = f32_at(0x2c8).clamp(0.0, 4.0);
         f.ambient_lighting_quality = i32_at(0x494).clamp(0, 3);
         f.csm_quality = i32_at(0x4a0).clamp(0, 3);
-        f.global_illumination_quality = i32_at(0x4a8).clamp(0, 2);
+        f.global_illumination_quality = i32_at(0x4a8).clamp(0, 3);
         f.hair_quality = i32_at(0x4b0).clamp(0, 3);
         f.lighting_quality = i32_at(0x4b4).clamp(0, 3);
         f.loc_shad_quality = i32_at(0x4b8).clamp(0, 3);
@@ -2838,7 +2836,7 @@ pub fn settings_v2_to_flat(cfg: &PcSettingsV2, defaults: &PcSettingsFlatC) -> Pc
     if let Some(v) = g.taa_quality { f.taa_quality = v.clamp(1, 2); }
     if let Some(v) = g.sharpen_enabled { f.sharpen_enabled = u8::from(v); }
     if let Some(v) = g.taa_sharpen_intensity { f.taa_sharpen_intensity = v.clamp(0.0, 4.0); }
-    if let Some(v) = g.global_illumination_quality { f.global_illumination_quality = v.clamp(0, 2); }
+    if let Some(v) = g.global_illumination_quality { f.global_illumination_quality = v.clamp(0, 3); }
     if let Some(v) = g.ambient_lighting_quality { f.ambient_lighting_quality = v.clamp(0, 3); }
     if let Some(v) = g.lighting_quality { f.lighting_quality = v.clamp(0, 3); }
     if let Some(v) = g.timecycle_quality { f.timecycle_quality = v.clamp(0, 3); }
@@ -2915,7 +2913,7 @@ pub fn settings_v2_to_flat(cfg: &PcSettingsV2, defaults: &PcSettingsFlatC) -> Pc
     f
 }
 
-/// Sanitizes all safety gates on `PcSettingsFlatC` (rejects >100% SSAA, clamps GI to 0..=2,
+/// Sanitizes all safety gates on `PcSettingsFlatC` (rejects >100% SSAA, clamps GI to 0..=3,
 /// locks `water_surface_wave_sim_quality` to 2).
 pub fn clamp_flat_safety(f: &mut PcSettingsFlatC) {
     f.abi_version = PC_SETTINGS_CABI_VER;
@@ -2937,7 +2935,7 @@ pub fn clamp_flat_safety(f: &mut PcSettingsFlatC) {
     f.taa_quality = f.taa_quality.clamp(1, 2);
     f.sharpen_enabled = u8::from(f.sharpen_enabled != 0);
     f.taa_sharpen_intensity = if f.taa_sharpen_intensity.is_finite() { f.taa_sharpen_intensity.clamp(0.0, 4.0) } else { 1.0 };
-    f.global_illumination_quality = f.global_illumination_quality.clamp(0, 2); // GI=3 hard-blocked!
+    f.global_illumination_quality = f.global_illumination_quality.clamp(0, 3);
     f.ambient_lighting_quality = f.ambient_lighting_quality.clamp(0, 3);
     f.lighting_quality = f.lighting_quality.clamp(0, 3);
     f.timecycle_quality = f.timecycle_quality.clamp(0, 3);
@@ -3167,6 +3165,7 @@ pub fn flat_to_settings_v2(flat: &PcSettingsFlatC, defaults: &PcSettingsFlatC) -
 pub fn compute_restart_required(cur: &PcSettingsFlatC, boot: &PcSettingsFlatC) -> bool {
     // 5 boot static-pool fields
     cur.bvh_quality != boot.bvh_quality
+        || (cur.global_illumination_quality == 3) != (boot.global_illumination_quality == 3)
         || cur.ped_prop_max_texture_quality != boot.ped_prop_max_texture_quality
         || cur.vehicle_max_texture_quality != boot.vehicle_max_texture_quality
         || cur.vehicle_hd_count != boot.vehicle_hd_count
@@ -3215,6 +3214,9 @@ pub fn estimate_vram_delta_mb(draft: &PcSettingsFlatC, baseline: &PcSettingsFlat
     delta += (draft.mirror_quality - baseline.mirror_quality) as f32 * 82.0;
     delta += (draft.volumetrics_raymarch_quality - baseline.volumetrics_raymarch_quality) as f32 * 120.0;
     delta += (draft.global_illumination_quality - baseline.global_illumination_quality) as f32 * 180.0;
+    // GI=3 upgrades SR radiance/spatial-filter/history targets from half-res to full-res (~+240 MB @ 1440p).
+    let gi3_vram = |f: &PcSettingsFlatC| if f.global_illumination_quality >= 3 { 240.0 * px(f) } else { 0.0 };
+    delta += gi3_vram(draft) - gi3_vram(baseline);
     delta += (draft.hair_gpu_memory_budget - baseline.hair_gpu_memory_budget) as f32 * 25.0;
     delta += (draft.vehicle_hd_count - baseline.vehicle_hd_count) as f32 * 20.0;
     delta += (draft.vehicle_max_texture_quality - baseline.vehicle_max_texture_quality) as f32 * 45.0;
@@ -3372,7 +3374,12 @@ unsafe fn write_flat_non_restart_to_csettings(settings: *mut u8, f: &PcSettingsF
     // Verified Live Immediate + Phase-2 Verified Live Frame-Reset fields ONLY
     wf!(f.taa_sharpen_intensity, 0x2c8);
     wi!(f.csm_quality, 0x4a0);
-    wi!(f.global_illumination_quality.clamp(0, 2), 0x4a8);
+    // Crossing half-res (0..=2) <-> full-res (3) requires boot-time SR target reallocation (restart).
+    let cur_gi = unsafe { *(settings.add(0x4a8) as *const i32) };
+    let req_gi = f.global_illumination_quality.clamp(0, 3);
+    if (req_gi == 3) == (cur_gi == 3) {
+        wi!(req_gi, 0x4a8);
+    }
     wi!(f.lighting_quality, 0x4b4);
     wi!(f.particle_quality, 0x4c0);
     wi!(f.tessellation, 0x4d0);
@@ -3981,17 +3988,20 @@ mod tests {
         assert_eq!(cfg.graphics.tessellation, Some(1));
         assert_eq!(cfg.graphics.alpha_transmission, Some(0));
         assert_eq!(cfg.graphics.taa_quality, Some(1)); // 0 clamped to 1 (TAA protected)
-        // Phase 2 empirical safety gates: GI=3 clamped to 2; water_surface_wave_sim_quality=1 locked to 2.
-        let unsafe_json = r#"{
+        // GI=3 (full-res RT specular reflections) is unlocked; GI=4 clamps to 3; water_surface_wave_sim_quality=1 stays locked to 2.
+        let gi3_json = r#"{
           "schema_version": 2,
           "graphics": {
             "global_illumination_quality": 3,
             "water_surface_wave_sim_quality": 1
           }
         }"#;
-        let (safe_cfg, _) = parse_settings_json(unsafe_json).expect("unsafe values must clamp safely");
-        assert_eq!(safe_cfg.graphics.global_illumination_quality, Some(2));
-        assert_eq!(safe_cfg.graphics.water_surface_wave_sim_quality, Some(2));
+        let (gi3_cfg, _) = parse_settings_json(gi3_json).expect("gi=3 must parse cleanly");
+        assert_eq!(gi3_cfg.graphics.global_illumination_quality, Some(3));
+        assert_eq!(gi3_cfg.graphics.water_surface_wave_sim_quality, Some(2));
+        let over_json = r#"{"schema_version": 2, "graphics": {"global_illumination_quality": 9}}"#;
+        let (over_cfg, _) = parse_settings_json(over_json).expect("gi>3 must clamp to 3");
+        assert_eq!(over_cfg.graphics.global_illumination_quality, Some(3));
     }
 
     #[test]
@@ -4101,17 +4111,17 @@ mod tests {
         let defs = series_x_defaults_flat();
         let mut f = defs;
         f.render_scale_pct = 150;
-        f.global_illumination_quality = 3;
+        f.global_illumination_quality = 4;
         f.water_surface_wave_sim_quality = 1;
         f.taa_quality = 0;
         clamp_flat_safety(&mut f);
         assert_eq!(f.render_scale_pct, 100);
-        assert_eq!(f.global_illumination_quality, 2);
+        assert_eq!(f.global_illumination_quality, 3);
         assert_eq!(f.water_surface_wave_sim_quality, 2);
         assert_eq!(f.taa_quality, 1);
 
-        // Restart detection triggers on Restart-Only fields (boot pools, RT-shad, unverified NeedsReset)
-        // and stays false for verified live Immediate + Frame-Reset fields.
+        // Restart detection triggers on Restart-Only fields (boot pools, GI=3 full-res SR boundary,
+        // RT-shad, unverified NeedsReset) and stays false for verified live Immediate + Frame-Reset fields.
         let mut live_only = defs;
         live_only.csm_quality = 1;
         live_only.global_illumination_quality = 2;
@@ -4122,6 +4132,11 @@ mod tests {
         live_only.anisotropic_filtering = 5;
         live_only.water_reflection_res_x = 1024;
         assert!(!compute_restart_required(&live_only, &defs));
+
+        let mut restart_gi3 = defs;
+        restart_gi3.global_illumination_quality = 3;
+        assert!(compute_restart_required(&restart_gi3, &defs));
+        assert!(estimate_vram_delta_mb(&restart_gi3, &live_only) > 180);
 
         let mut restart_bvh = defs;
         restart_bvh.bvh_quality = 0;

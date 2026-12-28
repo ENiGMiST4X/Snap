@@ -259,7 +259,8 @@ fn key_code_to_badge(k: u16) -> (u8, String) {
         KEY_BACKSPACE => (KEY_KIND_KEY, "BKSP".to_string()),
         KEY_LSHIFT | KEY_RSHIFT => (KEY_KIND_KEY, "SHIFT".to_string()),
         KEY_LCTRL | KEY_RCTRL => (KEY_KIND_KEY, "CTRL".to_string()),
-        KEY_LALT | KEY_RALT => (KEY_KIND_KEY, "ALT".to_string()),
+        KEY_LALT => (KEY_KIND_KEY, "LALT".to_string()),
+        KEY_RALT => (KEY_KIND_KEY, "RALT".to_string()),
         KEY_CAPSLOCK => (KEY_KIND_KEY, "CAPS".to_string()),
         KEY_INSERT => (KEY_KIND_KEY, "INS".to_string()),
         KEY_DELETE => (KEY_KIND_KEY, "DEL".to_string()),
@@ -628,5 +629,11 @@ mod tests {
                 .unwrap(),
             "B"
         );
+    }
+
+    #[test]
+    fn test_keybind_hud_distinguishes_lalt_and_ralt() {
+        assert_eq!(key_code_to_badge(KEY_LALT), (KEY_KIND_KEY, "LALT".to_string()));
+        assert_eq!(key_code_to_badge(KEY_RALT), (KEY_KIND_KEY, "RALT".to_string()));
     }
 }

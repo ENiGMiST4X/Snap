@@ -5872,6 +5872,9 @@ pub fn present_resource(src: Option<&ID3D12Resource>, ui: Option<&ID3D12Resource
     poll_debug_messages(false);
     crate::profile::on_present_va_frame();
     crate::profile::on_present_frame(frame);
+    if crate::diag_shader_capture::enabled() {
+        crate::diag_shader_capture::poll_flush();
+    }
     if let Some(t0) = t_post {
         let pus = t0.elapsed().as_micros() as u64;
         crate::stutter::note_pres_post_us(pus);

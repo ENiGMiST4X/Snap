@@ -1112,7 +1112,6 @@ mod diag_vram_fail;
 mod prewarm;
 mod timer_res;
 mod frame_ring;
-
 #[unsafe(no_mangle)]
 pub extern "C" fn gta6_native_select_upscaler_mode(avail_mask: u32) -> u32 {
     fsr::select_upscaler_mode(avail_mask as u8)
@@ -1179,3 +1178,4 @@ pub unsafe extern "C" fn gta6_native_settings_get_displays_text(
 }
 
 mod keybind_hud;
+mod diag_shader_capture;
